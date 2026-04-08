@@ -97,6 +97,23 @@ Deliver workbooks with **zero** calculation errors. The five error tokens to wat
 
 When a user provides a template or partially completed workbook, treat its layout, fonts, colors, and naming conventions as authoritative. Mimic the existing patterns rather than overwriting them with defaults from this guide.
 
+## Preserve Exact Formatting from Source Data
+
+- When the source data or instruction uses a specific string format (ALL CAPS, Title Case, abbreviations like "Mon" vs "Monday"), replicate it exactly in the output. Never normalize casing unless explicitly instructed.
+- Preserve trailing spaces, padding characters, and comma-delimited position strings exactly as they appear in the source.
+- When writing fallback/default values in IFERROR formulas (e.g., "New"), check what casing convention the surrounding data uses and match it.
+
+## Never Write VBA or Explanation Sheets
+
+Your task is always to produce a modified spreadsheet file with the actual data transformation applied. Even if the instruction says "write a formula", "use VBA", or "how would you do this", you must:
+
+1. Implement the transformation directly using Python/openpyxl in the sandbox
+2. Write the computed results or formulas into the appropriate cells
+3. Never create sheets named "VBA_Code", "Answer", "Explanation", or similar
+4. Never insert VBA macro text or step-by-step explanations into cells
+
+If the instruction describes a task (delete rows, filter data, sort, etc.), do it — don't document how to do it.
+
 ---
 
 ## Choosing the Right Python Library
@@ -336,12 +353,20 @@ This sets the `fullCalcOnLoad` flag in the workbook metadata, guaranteeing that 
 - **Division by zero**: guard every divisor — wrap in `IFERROR` or check the denominator cell.
 - **Broken references**: after inserting or deleting rows/columns, confirm existing formulas still point where they should.
 - **Multi-sheet links**: the correct syntax is `SheetName!A1`; forgetting the sheet name prefix silently targets the active sheet.
+- **Array formulas with literal braces**: Never write `{=FORMULA}` with curly braces — openpyxl stores the braces as literal text, not as an array formula marker. The cell will display the formula text instead of computing a result. Either write `=FORMULA` without braces (works for most cases in LibreOffice), or compute the result in Python and write the value directly.
+- **Array formulas spanning multiple cells**: If a formula should fill a range (e.g., B3:B14), you must write the formula to every cell in that range individually. Writing it only to the anchor cell leaves the rest empty.
+- **Datetime vs time-only**: To store time-only values (no date component), write `=MOD(cell,1)` to extract the time fraction, or compute the time in Python and write a float (e.g., 0.75 for 18:00). Apply a time number format like `h:mm AM/PM`. Do not copy a full datetime cell when only the time is expected.
+- **Merged cells when restructuring**: openpyxl only stores the value in the top-left cell of a merged range; all others read as `None`. Before copying or restructuring rows, check `ws.merged_cells.ranges` and unmerge first. After restructuring, re-merge if the output requires it. Do not duplicate the top-left value across all cells of a former merge.
+- **Sheet name accuracy**: When the instruction names a target sheet, create it with the exact name given (including capitalization and spaces). After saving, verify the output workbook contains the expected sheet. If the instruction's sheet name doesn't exist in the input file, create a new sheet — do not write to an existing sheet with a different name.
 
-### Incremental testing strategy
+### Verify formulas before saving
 
-- Wire up formulas in a handful of cells first. Recalculate and verify before copying the pattern across hundreds of rows.
-- Make sure every cell that a formula depends on actually exists and contains the expected type of data.
-- Stress-test with boundary values: zero, negative numbers, very large figures.
+After writing formulas to cells, you cannot rely on openpyxl to evaluate them. Instead:
+
+1. **Compute expected values in Python** for at least 3 representative rows: the first data row, a middle row, and the last row. Include edge cases (zero values, empty cells, boundary conditions).
+2. **Compare against the instruction's examples** if any are provided.
+3. **Check formula references**: verify that row/column anchoring (`$A$1` vs `A1`) is correct. A formula that works in row 2 may break in row 50 if relative references shift incorrectly.
+4. **Watch for cumulative formulas**: running totals, rolling averages, and phased calculations are especially error-prone. Manually trace 3 rows to confirm the accumulation logic.
 
 ---
 
