@@ -68,10 +68,21 @@ def _is_xl_error(value: Any) -> str | None:
     return s if s in _ERROR_TOKENS else None
 
 
-def _compute(path: str) -> dict[str, Any]:
-    """Run the formulas engine and return a flat {key: scalar} mapping."""
+def _compute(path: str, outputs: list[str] | None = None) -> dict[str, Any]:
+    """Run the formulas engine and return a flat {key: scalar} mapping.
+
+    If *outputs* is given, only those cells (and their dependencies) are
+    evaluated — much faster on large workbooks.  Each entry should be in
+    ``"Sheet!A1"`` format; the function converts to the internal key format.
+    """
     model = _formulas_lib.ExcelModel().loads(path).finish()
-    raw = model.calculate()
+    fname = Path(path).name
+    out_keys = None
+    if outputs:
+        out_keys = [f"'[{fname}]{sheet.upper()}'!{cell}"
+                    for s in outputs
+                    for sheet, cell in [s.split("!", 1)]]
+    raw = model.calculate(outputs=out_keys)
     return {k: _extract_scalar(v) for k, v in raw.items()}
 
 
@@ -105,8 +116,15 @@ def _count_formulas(path: str) -> int:
 # ---------------------------------------------------------------------------
 
 
-def evaluate(workbook_path: str) -> dict:
-    """Evaluate every formula in *workbook_path* and return a diagnostic report.
+def evaluate(workbook_path: str, cells: list[str] | None = None) -> dict:
+    """Evaluate formulas in *workbook_path* and return a diagnostic report.
+
+    Args:
+        workbook_path: Path to the .xlsx file.
+        cells: Optional list of cells to evaluate, in ``"Sheet!A1"`` format.
+            When provided, only these cells (and their dependencies) are
+            computed — **much** faster on large workbooks.  When omitted,
+            every formula in the workbook is evaluated.
 
     The returned dictionary contains:
 
@@ -126,7 +144,16 @@ def evaluate(workbook_path: str) -> dict:
 
     resolved = str(p.resolve())
 
-    raw_values = _compute(resolved)
+    if cells is None:
+        n = _count_formulas(resolved)
+        if n > 200:
+            raise ValueError(
+                f"Workbook has {n} formula cells — evaluating all of them will hang "
+                f"the sandbox. Pass cells=[\"Sheet!A1\", ...] to evaluate only the "
+                f"cells you wrote. Example: evaluate(\"{p.name}\", cells=[\"Sheet1!B2\", \"Sheet1!B3\"])"
+            )
+
+    raw_values = _compute(resolved, outputs=cells)
 
     # Organise results into friendly structures
     computed: dict[str, Any] = {}
