@@ -4,6 +4,7 @@ import contextvars
 import json
 import logging
 import os
+import random
 import re
 import shutil
 import time
@@ -143,7 +144,7 @@ def get_model_config(model: str):
         return dict(
             model=model,
             num_retries=5,
-            reasoning_effort="none",
+            reasoning_effort="low",
         )
     elif model == "openai/mercury-2":
         return dict(
@@ -189,7 +190,10 @@ async def run_benchmark(opt):
 
     # Build work items
     work_items = []
-    tasks = dataset[: opt.limit] if opt.limit else dataset
+    tasks = dataset[:]
+    random.Random(13).shuffle(tasks)
+    if opt.limit:
+        tasks = tasks[:opt.limit]
     if opt.task:
         tasks = [d for d in dataset if str(d["id"]) == opt.task]
     if opt.rerun_failed:
