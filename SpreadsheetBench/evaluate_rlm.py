@@ -1,4 +1,5 @@
 import os
+import re
 import json
 import datetime
 import openpyxl
@@ -92,6 +93,14 @@ def col_name2num(name):
     return num
 
 
+_CELL_REF_RE = re.compile(r"^\$?[A-Za-z]{1,4}\$?[0-9]{1,7}$")
+_CELL_RANGE_RE = re.compile(
+    r"^\$?[A-Za-z]{1,4}\$?[0-9]{1,7}:\$?[A-Za-z]{1,4}\$?[0-9]{1,7}$"
+)
+_COL_RANGE_RE = re.compile(r"^\$?[A-Za-z]{1,4}:\$?[A-Za-z]{1,4}$")
+_ROW_RANGE_RE = re.compile(r"^\$?[0-9]{1,7}:\$?[0-9]{1,7}$")
+
+
 def parse_cell_range(range_str):
     """ Parse a range string like 'A1:AB12' """
     start_cell, end_cell = range_str.split(':')
@@ -112,14 +121,83 @@ def parse_cell_range(range_str):
     return (col_name2num(start_col), int(start_row)), (col_name2num(end_col), int(end_row))
 
 
-def generate_cell_names(range_str):
-    """ Generate a list of all cell names in the specified range """
+def generate_cell_names(range_str, ws=None):
+    """Generate a list of all cell names in the specified range."""
+    range_str = range_str.strip()
     if ':' not in range_str:
         return [range_str]
+
+    start, end = [part.strip() for part in range_str.split(':', 1)]
+    start_has_digits = any(char.isdigit() for char in start)
+    end_has_digits = any(char.isdigit() for char in end)
+
+    # Column-only ranges (e.g., "A:G") need row bounds from the worksheet
+    if not start_has_digits and not end_has_digits:
+        if ws is None:
+            raise ValueError(
+                f"Column-only range '{range_str}' requires worksheet to determine row bounds"
+            )
+        range_str = f"{start}1:{end}{ws.max_row}"
     (start_col, start_row), (end_col, end_row) = parse_cell_range(range_str)
     columns = [col_num2name(i) for i in range(start_col, end_col + 1)]
     cell_names = [f"{col}{row}" for col in columns for row in range(start_row, end_row + 1)]
     return cell_names
+
+
+def _looks_like_reference(token: str) -> bool:
+    if not token:
+        return False
+    stripped = token.strip()
+    if not stripped:
+        return False
+    if "!" in stripped:
+        return True
+    core = stripped.strip("'\"").replace("$", "")
+    core = core.strip()
+    if _CELL_REF_RE.match(core):
+        return True
+    if _CELL_RANGE_RE.match(core):
+        return True
+    if _COL_RANGE_RE.match(core):
+        return True
+    if _ROW_RANGE_RE.match(core):
+        return True
+    return False
+
+
+def split_answer_position(answer_position):
+    """Split answer_position by commas, rejoining fragments that break inside sheet names."""
+    raw_fragments = answer_position.split(',')
+    parts = []
+    buffer = []
+
+    for fragment in raw_fragments:
+        buffer.append(fragment)
+        candidate = ','.join(buffer)
+        if _looks_like_reference(candidate):
+            cleaned = candidate.strip()
+            if cleaned:
+                parts.append(cleaned)
+            buffer = []
+
+    if buffer:
+        dangling = ','.join(buffer).strip()
+        if dangling:
+            if parts:
+                parts[-1] = f"{parts[-1]},{dangling}"
+            else:
+                parts.append(dangling)
+
+    return parts
+
+
+def _ensure_cell(cell_obj):
+    """openpyxl returns tuples for range lookups; unwrap to a single cell."""
+    while isinstance(cell_obj, tuple):
+        if not cell_obj:
+            return None
+        cell_obj = cell_obj[0]
+    return cell_obj
 
 
 def cell_level_compare(wb_gt, wb_proc, sheet_name, cell_range):
@@ -128,16 +206,18 @@ def cell_level_compare(wb_gt, wb_proc, sheet_name, cell_range):
     ws_gt = wb_gt[sheet_name]
     ws_proc = wb_proc[sheet_name]
 
-    cell_names = generate_cell_names(cell_range)
+    cell_names = generate_cell_names(cell_range, ws=ws_gt)
     diffs = []
     matched = 0
 
     for cell_name in cell_names:
-        cell_gt = ws_gt[cell_name]
-        cell_proc = ws_proc[cell_name]
+        cell_gt = _ensure_cell(ws_gt[cell_name])
+        cell_proc = _ensure_cell(ws_proc[cell_name])
 
         if not compare_cell_value(cell_gt.value, cell_proc.value):
-            diffs.append(f"  {sheet_name}!{cell_name}: expected={cell_gt.value!r} got={cell_proc.value!r}")
+            diffs.append(
+                f"  {sheet_name}!{cell_name}: expected={cell_gt.value!r} got={cell_proc.value!r}"
+            )
         else:
             matched += 1
 
@@ -159,20 +239,21 @@ def compare_workbooks(gt_file, proc_file, instruction_type, answer_position):
     except Exception as e:
         return False, f"Failed to load workbooks: {e}"
 
-    sheet_cell_ranges = answer_position.split(',')
+    sheet_cell_ranges = split_answer_position(answer_position)
     result_list = []
     msg_list = []
     for sheet_cell_range in sheet_cell_ranges:
+        sheet_cell_range = sheet_cell_range.strip()
         if '!' in sheet_cell_range:
-            sheet_name, cell_range = sheet_cell_range.split('!')
-            sheet_name = sheet_name.lstrip("'").rstrip("'")
+            sheet_name, cell_range = sheet_cell_range.split('!', 1)
+            sheet_name = sheet_name.strip().lstrip("'").rstrip("'")
         else:
             sheet_name = wb_gt.sheetnames[0]
             cell_range = sheet_cell_range
 
         # process sheet_name and cell_range
         sheet_name = sheet_name.lstrip("'").rstrip("'")
-        cell_range = cell_range.lstrip("'").rstrip("'")
+        cell_range = cell_range.strip().lstrip("'").rstrip("'")
 
         result, msg = cell_level_compare(wb_gt, wb_proc, sheet_name, cell_range)
         result_list.append(result)
