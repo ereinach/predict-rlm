@@ -20,6 +20,35 @@ LM = "openai/gpt-5.4"
 SUB_LM = "openai/gpt-5.1"
 
 
+def get_failed_task_ids():
+    """Read the latest run's eval logs and return task IDs that failed."""
+    latest_file = os.path.join("logs", "latest")
+    if not os.path.exists(latest_file):
+        print("No latest run found. Run eval first.")
+        return None
+    with open(latest_file) as f:
+        run_dir = f.read().strip()
+    if not os.path.isdir(run_dir):
+        print(f"Run dir not found: {run_dir}")
+        return None
+
+    failed = set()
+    for task_dir in os.listdir(run_dir):
+        task_path = os.path.join(run_dir, task_dir)
+        if not os.path.isdir(task_path):
+            continue
+        # Check all eval logs for this task
+        for fname in os.listdir(task_path):
+            if fname.startswith("eval_") and fname.endswith(".log"):
+                with open(os.path.join(task_path, fname)) as f:
+                    first_line = f.readline().strip()
+                if first_line == "FAIL":
+                    failed.add(task_dir)
+                    break
+    print(f"Found {len(failed)} failed tasks in {run_dir}")
+    return failed
+
+
 def discover_test_cases(spreadsheet_dir, task_id):
     """Discover input/answer file pairs for a task, handling naming variants.
 
@@ -163,6 +192,12 @@ async def run_benchmark(opt):
     tasks = dataset[: opt.limit] if opt.limit else dataset
     if opt.task:
         tasks = [d for d in dataset if str(d["id"]) == opt.task]
+    if opt.rerun_failed:
+        failed_ids = get_failed_task_ids()
+        if failed_ids is None:
+            return
+        tasks = [d for d in tasks if str(d["id"]) in failed_ids]
+        opt.overwrite = True
     for data in tasks:
         task_id = str(data["id"])
         instruction = data["instruction"]
@@ -317,6 +352,10 @@ def main():
     )
     parser.add_argument(
         "--overwrite", action="store_true", help="Overwrite existing output files"
+    )
+    parser.add_argument(
+        "--rerun-failed", action="store_true",
+        help="Re-run only tasks that failed evaluation in the latest run"
     )
     parser.add_argument(
         "--concurrency", type=int, default=10, help="Max concurrent RLM tasks"

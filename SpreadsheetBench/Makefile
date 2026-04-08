@@ -5,7 +5,7 @@ WORKERS ?= 10
 # Map dataset name -> archive filename (912 archive has a different name)
 archive_for = $(if $(filter all_data_912_v0.1,$(1)),spreadsheetbench_912_v0.1.tar.gz,$(1).tar.gz)
 
-.PHONY: clean clean-outputs prepare extract recalculate run eval help
+.PHONY: clean clean-outputs prepare extract recalculate run rerun eval help
 
 help:
 	@echo "Usage:"
@@ -17,6 +17,7 @@ help:
 	@echo "  make recalculate DATASET=... WORKERS=8    Override parallelism (default: 10)"
 	@echo "  make run DATASET=sample_data_200          Run RLM bench on a dataset"
 	@echo "  make run DATASET=... LIMIT=5 TASK=24-23   With optional limit or single task"
+	@echo "  make rerun DATASET=sample_data_200         Re-run failed tasks from last eval"
 	@echo "  make eval DATASET=sample_data_200         Recalculate outputs + evaluate"
 	@echo ""
 	@echo "Datasets: $(DATASETS)"
@@ -86,6 +87,13 @@ endif
 		$(if $(LIMIT),--limit $(LIMIT)) \
 		$(if $(TASK),--task $(TASK)) \
 		$(if $(OVERWRITE),--overwrite)
+
+## Re-run only tasks that failed evaluation
+rerun:
+ifndef DATASET
+	$(error DATASET is required. Usage: make rerun DATASET=sample_data_200)
+endif
+	uv run python run_bench.py --dataset $(DATASET) --concurrency $(CONCURRENCY) --rerun-failed
 
 ## Recalculate RLM output formulas then evaluate
 eval:
