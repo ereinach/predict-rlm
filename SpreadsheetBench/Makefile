@@ -1,0 +1,57 @@
+# Dataset names and their corresponding archive files
+DATASETS := sample_data_200 spreadsheetbench_verified_400 all_data_912_v0.1
+WORKERS ?= 10
+
+# Map dataset name -> archive filename (912 archive has a different name)
+archive_for = $(if $(filter all_data_912_v0.1,$(1)),spreadsheetbench_912_v0.1.tar.gz,$(1).tar.gz)
+
+.PHONY: clean prepare extract recalculate help
+
+help:
+	@echo "Usage:"
+	@echo "  make clean                              Remove all extracted dataset folders (keeps archives)"
+	@echo "  make prepare DATASET=sample_data_200    Extract + recalculate a dataset"
+	@echo "  make extract DATASET=sample_data_200    Extract a dataset archive only"
+	@echo "  make recalculate DATASET=sample_data_200  Recalculate answer formulas only"
+	@echo "  make recalculate DATASET=... WORKERS=8    Override parallelism (default: 6)"
+	@echo ""
+	@echo "Datasets: $(DATASETS)"
+
+## Remove all extracted dataset folders, keep .tar.gz archives and logs
+clean:
+	@for ds in $(DATASETS); do \
+		if [ -d "data/$$ds" ]; then \
+			echo "Removing data/$$ds/"; \
+			rm -rf "data/$$ds"; \
+		fi; \
+	done
+	@echo "Done. Archives preserved."
+
+## Extract + recalculate a dataset
+prepare: extract recalculate
+
+## Extract a specific dataset archive
+extract:
+ifndef DATASET
+	$(error DATASET is required. Usage: make extract DATASET=sample_data_200)
+endif
+	@archive=$(call archive_for,$(DATASET)); \
+	if [ ! -f "data/$$archive" ]; then \
+		echo "Error: data/$$archive not found"; exit 1; \
+	fi; \
+	if [ -d "data/$(DATASET)" ]; then \
+		echo "data/$(DATASET)/ already exists. Use 'make clean' first or remove it manually."; exit 1; \
+	fi; \
+	echo "Extracting data/$$archive ..."; \
+	tar -xzf "data/$$archive" -C data/
+	@echo "Extracted to data/$(DATASET)/"
+
+## Recalculate answer file formulas with LibreOffice
+recalculate:
+ifndef DATASET
+	$(error DATASET is required. Usage: make recalculate DATASET=sample_data_200)
+endif
+	@if [ ! -d "data/$(DATASET)/spreadsheet" ]; then \
+		echo "Error: data/$(DATASET)/spreadsheet not found. Run 'make extract DATASET=$(DATASET)' first."; exit 1; \
+	fi
+	uv run python evaluation/open_spreadsheet.py --dir_path "data/$(DATASET)/spreadsheet" --recursive --workers $(WORKERS)

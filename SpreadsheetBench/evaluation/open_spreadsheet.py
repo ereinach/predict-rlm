@@ -26,6 +26,8 @@ import argparse
 import subprocess
 import tempfile
 import platform
+from concurrent.futures import ProcessPoolExecutor
+from tqdm import tqdm
 
 
 # ---- LibreOffice backend (macOS / Linux / Windows) ----
@@ -46,61 +48,103 @@ def find_libreoffice():
     return None
 
 
+def _run_libreoffice_convert(filename, soffice_path, user_profile=None):
+    """Run a single LibreOffice --convert-to invocation. Returns the path to the
+    converted file on success, or None on failure."""
+    original_dir = os.path.dirname(filename)
+    basename = os.path.basename(filename)
+    name, ext = os.path.splitext(basename)
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        cmd = [
+            soffice_path,
+            "--headless",
+            "--calc",
+            "--convert-to", "xlsx:Calc MS Excel 2007 XML",
+            "--outdir", tmpdir,
+        ]
+        if user_profile:
+            cmd.append(f"-env:UserInstallation=file://{user_profile}")
+        cmd.append(filename)
+
+        result = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+
+        if result.returncode != 0:
+            print(f"LibreOffice error for {basename}: {result.stderr.strip()}")
+            return None
+
+        # LibreOffice may rename the output file; find whatever it produced
+        converted = os.path.join(tmpdir, name + ".xlsx")
+        if not os.path.isfile(converted):
+            produced = [f for f in os.listdir(tmpdir) if f.endswith(".xlsx")]
+            if len(produced) == 1:
+                converted = os.path.join(tmpdir, produced[0])
+            elif not produced:
+                return None  # empty tmpdir — caller will retry
+            else:
+                print(f"Ambiguous output for {basename}: {produced}")
+                return None
+
+        dest = os.path.join(original_dir, name + ".xlsx")
+        shutil.move(converted, dest)
+
+        # If the original was .xls (not .xlsx), remove the old file
+        if ext.lower() == ".xls":
+            os.remove(filename)
+
+        return dest
+
+
+MAX_RETRIES = 3
+
+
 def just_open_libreoffice(filename, soffice_path):
     """
     Open an xlsx/xls file in LibreOffice Calc headlessly, which triggers
     formula recalculation, then save it back as xlsx so that openpyxl
     can read the cached computed values with data_only=True.
+
+    Retries up to MAX_RETRIES times with a fresh user profile on empty-output
+    failures (LibreOffice parallel instance collisions).
     """
     filename = os.path.abspath(filename)
     if not os.path.isfile(filename):
         print(f"File not found: {filename}")
         return False
 
-    original_dir = os.path.dirname(filename)
     basename = os.path.basename(filename)
-    name, ext = os.path.splitext(basename)
 
-    with tempfile.TemporaryDirectory() as tmpdir:
+    for attempt in range(1, MAX_RETRIES + 1):
         try:
-            result = subprocess.run(
-                [
-                    soffice_path,
-                    "--headless",
-                    "--calc",
-                    "--convert-to", "xlsx:Calc MS Excel 2007 XML",
-                    "--outdir", tmpdir,
-                    filename,
-                ],
-                capture_output=True,
-                text=True,
-                timeout=120,
-            )
-
-            if result.returncode != 0:
-                print(f"LibreOffice error for {basename}: {result.stderr.strip()}")
-                return False
-
-            converted = os.path.join(tmpdir, name + ".xlsx")
-            if not os.path.isfile(converted):
-                print(f"Converted file not found for {basename}")
-                return False
-
-            dest = os.path.join(original_dir, name + ".xlsx")
-            shutil.move(converted, dest)
-
-            # If the original was .xls (not .xlsx), remove the old file
-            if ext.lower() == ".xls":
-                os.remove(filename)
-
-            return True
-
+            profile = tempfile.mkdtemp(prefix="soffice_profile_")
+            try:
+                result = _run_libreoffice_convert(filename, soffice_path, profile)
+            finally:
+                shutil.rmtree(profile, ignore_errors=True)
+            if result is not None:
+                return True
+            if attempt < MAX_RETRIES:
+                print(f"Retrying {basename} (attempt {attempt + 1}/{MAX_RETRIES})")
         except subprocess.TimeoutExpired:
-            print(f"Timeout processing: {basename}")
-            return False
+            print(f"Timeout processing: {basename} (attempt {attempt}/{MAX_RETRIES})")
         except Exception as e:
             print(f"Error processing {basename}: {e}")
             return False
+
+    print(f"Converted file not found for {basename} after {MAX_RETRIES} attempts")
+    return False
+
+
+def _worker_process_file(args):
+    """Top-level function for ProcessPoolExecutor (must be picklable)."""
+    filename, soffice_path = args
+    ok = just_open_libreoffice(filename, soffice_path)
+    return filename, ok
 
 
 # ---- win32com backend (Windows only) ----
@@ -128,7 +172,8 @@ def just_open_win32com(filename):
 
 # ---- Shared logic ----
 
-def open_all_spreadsheet_in_dir(dir_path, backend, soffice_path=None, recursive=False):
+def open_all_spreadsheet_in_dir(dir_path, backend, soffice_path=None, recursive=False,
+                                workers=1):
     if not os.path.isdir(dir_path):
         print(f"Not a valid dir path: {dir_path}")
         return
@@ -153,22 +198,35 @@ def open_all_spreadsheet_in_dir(dir_path, backend, soffice_path=None, recursive=
         print(f"No spreadsheet files found in {dir_path}")
         return
 
-    print(f"Found {len(files)} spreadsheet(s) to process using {backend} backend")
-    success = 0
-    failed = 0
+    failed = []
+    pbar = tqdm(total=len(files), desc="Recalculating", unit="file")
 
-    for full_path in files:
-        print(f"Processing: {full_path}")
-        if backend == "libreoffice":
-            ok = just_open_libreoffice(full_path, soffice_path)
-        else:
-            ok = just_open_win32com(full_path)
-        if ok:
-            success += 1
-        else:
-            failed += 1
+    if backend == "libreoffice" and workers > 1:
+        tasks = [(f, soffice_path) for f in files]
+        with ProcessPoolExecutor(max_workers=workers) as pool:
+            for filename, ok in pool.map(_worker_process_file, tasks):
+                if not ok:
+                    failed.append(filename)
+                    tqdm.write(f"FAIL: {filename}")
+                pbar.update(1)
+    else:
+        for full_path in files:
+            if backend == "libreoffice":
+                ok = just_open_libreoffice(full_path, soffice_path)
+            else:
+                ok = just_open_win32com(full_path)
+            if not ok:
+                failed.append(full_path)
+                tqdm.write(f"FAIL: {full_path}")
+            pbar.update(1)
 
-    print(f"\nDone. {success} succeeded, {failed} failed out of {len(files)} files.")
+    pbar.close()
+    success = len(files) - len(failed)
+    print(f"\nDone. {success} succeeded, {len(failed)} failed out of {len(files)} files.")
+    if failed:
+        print("Failed files:")
+        for f in failed:
+            print(f"  {f}")
 
 
 def detect_backend():
@@ -200,6 +258,9 @@ if __name__ == '__main__':
                         help='Path to LibreOffice binary (auto-detected if omitted)')
     parser.add_argument('--recursive', action='store_true',
                         help='Recursively process spreadsheets in subdirectories')
+    parser.add_argument('--workers', type=int, default=1,
+                        help='Number of parallel workers (default: 1). '
+                             'Each gets its own LibreOffice user profile.')
     opt = parser.parse_args()
 
     backend = opt.backend or detect_backend()
@@ -224,4 +285,5 @@ if __name__ == '__main__':
             sys.exit(1)
         print(f"Using LibreOffice: {soffice_path}")
 
-    open_all_spreadsheet_in_dir(opt.dir_path, backend, soffice_path, recursive=opt.recursive)
+    open_all_spreadsheet_in_dir(opt.dir_path, backend, soffice_path,
+                                recursive=opt.recursive, workers=opt.workers)
