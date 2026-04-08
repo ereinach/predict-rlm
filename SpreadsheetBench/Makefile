@@ -95,8 +95,15 @@ endif
 	@if [ ! -d "data/$(DATASET)/outputs/single_rlm" ]; then \
 		echo "Error: No outputs found. Run 'make run DATASET=$(DATASET)' first."; exit 1; \
 	fi
-	@echo "Recalculating output formulas..."
-	uv run python evaluation/open_spreadsheet.py --dir_path "data/$(DATASET)/outputs/single_rlm" --workers $(WORKERS)
+	@stamp="data/$(DATASET)/outputs/single_rlm/.recalculated"; \
+	if [ -f "$$stamp" ] && \
+	   [ -z "$$(find "data/$(DATASET)/outputs/single_rlm" -name '*_output.xlsx' -newer "$$stamp" 2>/dev/null)" ]; then \
+		echo "No new outputs since last recalculation, skipping."; \
+	else \
+		echo "Recalculating output formulas..."; \
+		uv run python evaluation/open_spreadsheet.py --dir_path "data/$(DATASET)/outputs/single_rlm" --workers $(WORKERS) && \
+		touch "$$stamp"; \
+	fi
 	@echo "Evaluating..."
 	uv run python evaluate_rlm.py --setting single --model rlm --dataset $(DATASET) \
 		$(if $(LIMIT),--limit $(LIMIT))

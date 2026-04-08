@@ -284,7 +284,7 @@ Total cost: ${total_cost:.4f}
 Outputs at: {output_dir}
 
 To evaluate, run:
-  uv run python evaluate_rlm.py --setting single --model rlm --dataset {opt.dataset}"""
+  make eval DATASET={opt.dataset}"""
 
     print(stats)
     with open(os.path.join(run_dir, "summary.log"), "w") as f:
