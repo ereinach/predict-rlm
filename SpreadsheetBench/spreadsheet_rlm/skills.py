@@ -57,6 +57,20 @@ These return one value per cell and work correctly:
 - **Date**: `DATE`, `YEAR`, `MONTH`, `DAY`, `TODAY`, `NOW`, `DATEDIF`, `EDATE`, `EOMONTH`, `WEEKDAY`, `NETWORKDAYS`
 - **Other**: `ROW`, `COLUMN`, `ROWS`, `COLUMNS`, `LARGE`, `SMALL`, `RANK`, `PERCENTILE`
 
+## CSE Array Formulas — BANNED
+
+Formulas that pass `IF()` over a range into an aggregate function require Ctrl+Shift+Enter (CSE) array entry in Excel. openpyxl **cannot** write the CSE flag, so LibreOffice evaluates them as scalar — only the first cell is checked, and the rest return None.
+
+**Never write these patterns as formulas:**
+- `SMALL(IF(...), n)` — nth value matching a condition
+- `MAX(IF(...))` / `MIN(IF(...))` — conditional max/min
+- `INDEX(SMALL(IF(...)))` — lookup by nth match
+- `LOOKUP(2, 1/(condition), range)` — last-match trick
+- `AGGREGATE(...)` with array arguments
+- Any formula where `IF()` evaluates over a range inside another function
+
+**Always compute these in Python and write the value directly.** There is no workaround — these will silently return None or wrong results if written as formulas.
+
 ## When to Use Python vs Formulas
 
 | Task | Approach |
@@ -91,7 +105,7 @@ Every generated workbook should default to a clean, widely available typeface �
 
 ### Formula Integrity
 
-Deliver workbooks with **zero** calculation errors. The five error tokens to watch for are `#REF!`, `#DIV/0!`, `#VALUE!`, `#N/A`, and `#NAME?`. Every file must be scanned and cleared of these before delivery. A `#NAME?` error almost always means you used an Excel-only function — replace it with Python logic.
+Fix **unintentional** calculation errors (`#REF!`, `#DIV/0!`, `#NAME?`). A `#NAME?` error almost always means you used an Excel-only function — replace it with Python logic. When the instruction asks for a **formula**, write the formula — do not compute the result in Python and hardcode it. The formula may naturally produce `#VALUE!` or `#N/A` for some inputs, and that is correct behavior. Bypassing the formula with Python-computed values hides errors the formula would legitimately produce.
 
 ### Respecting Existing Files
 

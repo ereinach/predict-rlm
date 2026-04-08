@@ -9,12 +9,11 @@ import shutil
 import time
 from datetime import datetime
 
+import dspy
+from spreadsheet_rlm import SpreadsheetRLM
 from tqdm import tqdm
 
-import dspy
-
 from predict_rlm import File
-from spreadsheet_rlm import SpreadsheetRLM
 
 LM = "openai/gpt-5.4"
 SUB_LM = "openai/gpt-5.1"
@@ -68,7 +67,7 @@ def discover_test_cases(spreadsheet_dir, task_id):
     cases = []
 
     # Numbered naming: {idx}_{task_id}_{role}.xlsx
-    input_pattern = re.compile(rf'^(\d+)_{re.escape(task_id)}_(init|input)\.xlsx$')
+    input_pattern = re.compile(rf"^(\d+)_{re.escape(task_id)}_(init|input)\.xlsx$")
     for f in files:
         m = input_pattern.match(f)
         if m:
@@ -76,7 +75,7 @@ def discover_test_cases(spreadsheet_dir, task_id):
             input_path = os.path.join(spreadsheet_dir, f)
             # Try all answer naming variants
             answer_path = None
-            for suffix in ('answer', 'golden'):
+            for suffix in ("answer", "golden"):
                 candidate = os.path.join(spreadsheet_dir, f"{idx}_{task_id}_{suffix}.xlsx")
                 if os.path.exists(candidate):
                     answer_path = candidate
@@ -84,8 +83,8 @@ def discover_test_cases(spreadsheet_dir, task_id):
             # Fallback: answer file might have wrong ID (upstream bug, e.g. task 42930)
             if answer_path is None:
                 for af in files:
-                    if af.startswith(f"{idx}_") and af.endswith(('.xlsx',)) and af != f:
-                        if '_golden.' in af or '_answer.' in af:
+                    if af.startswith(f"{idx}_") and af.endswith((".xlsx",)) and af != f:
+                        if "_golden." in af or "_answer." in af:
                             answer_path = os.path.join(spreadsheet_dir, af)
                             break
             cases.append((idx, input_path, answer_path))
@@ -266,9 +265,7 @@ async def run_benchmark(opt):
     run_duration = time.time() - start_time
 
     # Count total outputs on disk
-    total_outputs = len(
-        [f for f in os.listdir(output_dir) if f.endswith("_output.xlsx")]
-    )
+    total_outputs = len([f for f in os.listdir(output_dir) if f.endswith("_output.xlsx")])
 
     # Collect LM stats
     lm_history = list(lm.history)
@@ -276,14 +273,10 @@ async def run_benchmark(opt):
 
     lm_cost = sum(e.get("cost", 0) or 0 for e in lm_history)
     lm_input = sum(e.get("usage", {}).get("prompt_tokens", 0) or 0 for e in lm_history)
-    lm_output = sum(
-        e.get("usage", {}).get("completion_tokens", 0) or 0 for e in lm_history
-    )
+    lm_output = sum(e.get("usage", {}).get("completion_tokens", 0) or 0 for e in lm_history)
 
     sub_lm_cost = sum(e.get("cost", 0) or 0 for e in sub_lm_history)
-    sub_lm_input = sum(
-        e.get("usage", {}).get("prompt_tokens", 0) or 0 for e in sub_lm_history
-    )
+    sub_lm_input = sum(e.get("usage", {}).get("prompt_tokens", 0) or 0 for e in sub_lm_history)
     sub_lm_output = sum(
         e.get("usage", {}).get("completion_tokens", 0) or 0 for e in sub_lm_history
     )
@@ -332,9 +325,7 @@ To evaluate, run:
 
 def main():
     parser = argparse.ArgumentParser(description="Run SpreadsheetBench with RLM")
-    parser.add_argument(
-        "--dataset", type=str, default="sample_data_200", help="Dataset name"
-    )
+    parser.add_argument("--dataset", type=str, default="sample_data_200", help="Dataset name")
     parser.add_argument(
         "--sub_lm",
         type=str,
@@ -351,19 +342,25 @@ def main():
         "--task", type=str, default=None, help="Run a specific task ID (e.g. '24-23')"
     )
     parser.add_argument(
+        "--tasks",
+        type=str,
+        default=None,
+        help="Comma-separated task IDs to run (e.g. '34210,32337,58499')",
+    )
+    parser.add_argument(
         "--overwrite", action="store_true", help="Overwrite existing output files"
     )
     parser.add_argument(
-        "--rerun-failed", action="store_true",
-        help="Re-run only tasks that failed evaluation in the latest run"
+        "--rerun-failed",
+        action="store_true",
+        help="Re-run only tasks that failed evaluation in the latest run",
     )
-    parser.add_argument(
-        "--concurrency", type=int, default=10, help="Max concurrent RLM tasks"
-    )
+    parser.add_argument("--concurrency", type=int, default=10, help="Max concurrent RLM tasks")
     parser.add_argument("--verbose", action="store_true", help="Verbose RLM output")
     parser.add_argument("--debug", action="store_true", help="Debug mode")
     opt = parser.parse_args()
     import nest_asyncio
+
     nest_asyncio.apply()
     asyncio.run(run_benchmark(opt))
 
