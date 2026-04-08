@@ -14,6 +14,11 @@ class ManipulateSpreadsheet(dspy.Signature):
 
     3. **Understand the instruction** and determine what manipulation is
        needed — formulas, filtering, formatting, conditional formatting, etc.
+       **Follow instructions literally.** If the instruction says to write to
+       column C, write to column C — even if column C doesn't exist yet. Do not
+       reinterpret the target location, column, or sheet based on what seems
+       more logical from the data. Create missing columns, sheets, or ranges as
+       needed. The instruction defines *what* to do; the data defines *how*.
 
     4. **Write Python code** using openpyxl to perform the manipulation.
        Load the workbook, apply the changes, and save the modified file
