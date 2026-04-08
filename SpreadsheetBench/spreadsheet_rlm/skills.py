@@ -38,6 +38,16 @@ LibreOffice supports FILTER, SORT, UNIQUE, etc. as formulas, but **spill results
 **NEVER use these spill/dynamic-array functions in formulas:**
 `FILTER`, `SORT`, `UNIQUE`, `SORTBY`, `SEQUENCE`, `RANDARRAY`
 
+**Write every cell individually.** If a formula should fill a range (e.g., B3:B14), you must write the formula to every cell in that range in a loop. Writing only to the anchor cell leaves the rest empty:
+```python
+# WRONG — only B3 gets the formula, B4:B14 stay empty
+ws["B3"] = "=VLOOKUP(A3, Data!A:C, 3, FALSE)"
+
+# RIGHT — write to every cell
+for r in range(3, 15):
+    ws[f"B{r}"] = f"=VLOOKUP(A{r}, Data!$A:$C, 3, FALSE)"
+```
+
 **Also avoid these Excel 365-only functions** (evaluate to `#NAME?` in LibreOffice):
 
 | Category | Forbidden Functions |
@@ -99,9 +109,13 @@ When a user provides a template or partially completed workbook, treat its layou
 
 ## Preserve Exact Formatting from Source Data
 
-- When the source data or instruction uses a specific string format (ALL CAPS, Title Case, abbreviations like "Mon" vs "Monday"), replicate it exactly in the output. Never normalize casing unless explicitly instructed.
-- Preserve trailing spaces, padding characters, and comma-delimited position strings exactly as they appear in the source.
-- When writing fallback/default values in IFERROR formulas (e.g., "New"), check what casing convention the surrounding data uses and match it.
+Before writing any label, category, or text value, **read 3-5 existing values in the target column** to learn the convention. Then match it exactly:
+- ALL CAPS columns stay ALL CAPS — never title-case or lowercase them (e.g., `ACME` stays `ACME`, not `Acme`).
+- Abbreviated values stay abbreviated — never expand them (e.g., `Wed` stays `Wed`, not `Wednesday`).
+- Plural headers stay plural — don't drop the trailing "s" (e.g., `Total Expenses`, not `Total Expense`).
+- Typos, extra spaces, and odd formatting in existing data are intentional — reproduce them verbatim, don't correct them.
+- Preserve trailing spaces, padding characters, and delimited position strings exactly as they appear in the source.
+- When writing fallback/default values in IFERROR formulas, match the casing convention of surrounding data.
 
 ## Never Write VBA or Explanation Sheets
 
@@ -162,6 +176,8 @@ Use LibreOffice-compatible Excel formulas for **per-cell calculations** that ref
 
 Use Python to **write data directly** when the task involves filtering, sorting, deduplicating, or populating one sheet from another. Write the values row by row with openpyxl — don't try to use dynamic array formulas.
 
+**Prefer Python-computed literal values over complex formulas for small, static datasets** — unless the instruction explicitly asks for formulas. Multi-step formula chains (AGGREGATE, nested INDEX/MATCH, SUMPRODUCT with text coercion) frequently break in LibreOffice due to subtle type-handling differences. When the dataset fits in memory, computing the result in Python and writing the value directly is both safer and easier to verify.
+
 ### Per-cell formulas (good)
 
 ```python
@@ -170,6 +186,17 @@ ws["F25"] = "=SUM(F3:F24)"
 ws["G10"] = "=G8/G6"
 ws["H5"] = '=IF(D5>100, "High", "Low")'
 ws["B10"] = "=VLOOKUP(A10, Sheet2!A:C, 3, FALSE)"
+```
+
+### Robust lookups
+
+Lookup formulas frequently fail due to trailing spaces, type mismatches, or missing keys. Wrap lookup keys with `TRIM()` and the entire formula with `IFERROR()` unless the task explicitly expects `#N/A` in the output:
+```python
+# FRAGILE — fails on trailing spaces or missing keys
+ws["B10"] = "=VLOOKUP(A10, Sheet2!A:C, 3, FALSE)"
+
+# ROBUST — handles whitespace and missing matches
+ws["B10"] = '=IFERROR(VLOOKUP(TRIM(A10), Sheet2!A:C, 3, FALSE), "")'
 ```
 
 ### Filtering/populating sheets (do in Python)
@@ -206,7 +233,8 @@ wb.save("output.xlsx")
 2. **Open or create** the workbook.
 3. **Populate and style** — write data, insert formulas, apply formatting.
 4. **Save** the `.xlsx` file.
-5. **Verify formulas** — import `formula_eval` and call `evaluate()` to compute every formula in memory and check for errors. Fix any issues and re-verify until the report comes back clean.
+5. **Force recalculation** — always call `ensure_recalc_on_open("output.xlsx")` after saving any workbook that contains formulas. Without this flag, LibreOffice may display stale cached values instead of evaluating your new formulas.
+6. **Verify formulas** — import `formula_eval` and call `evaluate()` to compute every formula in memory and check for errors. Fix any issues and re-verify until the report comes back clean.
 
 ---
 
@@ -308,6 +336,16 @@ report = evaluate("quarterly_summary.xlsx")
 assert report["computed"]["Summary!D4"] == 325000
 ```
 
+**On large workbooks, always pass `cells` to avoid sandbox hangs.** Evaluating every formula in a workbook with hundreds of rows can freeze the sandbox. Instead, pass only the cells you wrote:
+
+```python
+# SLOW / MAY HANG — evaluates every formula in the workbook
+report = evaluate("big_file.xlsx")
+
+# FAST — only evaluates these cells and their dependencies
+report = evaluate("big_file.xlsx", cells=["Sheet1!B5", "Sheet1!B6", "Sheet1!B7"])
+```
+
 ### Understanding the report
 
 The `evaluate()` function returns a dictionary with these keys:
@@ -358,6 +396,16 @@ This sets the `fullCalcOnLoad` flag in the workbook metadata, guaranteeing that 
 - **Datetime vs time-only**: To store time-only values (no date component), write `=MOD(cell,1)` to extract the time fraction, or compute the time in Python and write a float (e.g., 0.75 for 18:00). Apply a time number format like `h:mm AM/PM`. Do not copy a full datetime cell when only the time is expected.
 - **Merged cells when restructuring**: openpyxl only stores the value in the top-left cell of a merged range; all others read as `None`. Before copying or restructuring rows, check `ws.merged_cells.ranges` and unmerge first. After restructuring, re-merge if the output requires it. Do not duplicate the top-left value across all cells of a former merge.
 - **Sheet name accuracy**: When the instruction names a target sheet, create it with the exact name given (including capitalization and spaces). After saving, verify the output workbook contains the expected sheet. If the instruction's sheet name doesn't exist in the input file, create a new sheet — do not write to an existing sheet with a different name.
+- **LibreOffice requires `_xlfn.` prefixes for modern functions**: Functions such as `IFNA`, `IFS`, `SWITCH`, `TEXTJOIN`, `AGGREGATE`, `MAXIFS`, `MINIFS`, and `CONCAT` must be written as `=_xlfn.IFNA(...)`, etc. Without the prefix LibreOffice recalculates them to `#NAME?` even if Excel accepted them.
+- **`#VALUE!` from mixed types in ranges**: Functions like `ISNUMBER(SEARCH(...))`, `SUMPRODUCT`, and `MATCH` produce `#VALUE!` when a range contains a mix of numbers, strings, and blanks. Clean the data in Python first or guard with `IFERROR`. If computing over mixed types, prefer doing the logic in Python and writing the result as a value.
+- **Avoid full-column refs when the data footprint is small**: Prefer bounded ranges that match the actual data extent (e.g., use `ws.max_row` to build `$A$2:$A${max_row}`). Full-column references like `$A:$A` force the sandbox formula verifier to iterate ~1M rows, which hangs. Only fall back to `$A:$A` when the instruction clearly expects the column to stay open-ended.
+- **Match the column's stored semantics before writing**: Inspect nearby rows to learn how booleans, empty slots, and categorical labels are encoded. Write using those exact tokens — e.g., cast booleans with `int(...)` when the column stores 1/0 flags, only emit `"-"` if the sheet uses that placeholder, and preserve abbreviations and casing exactly as they appear.
+- **Keep intentional error/blank guardrails intact**: When the spec expects a control cell to stay blank or show `#VALUE!`/`#REF!`, reproduce that state. Don't "fix" guardrail formulas or populate header rows that are meant to remain empty.
+- **Audit the target range before overwriting**: Before writing across a range, scan existing cells for total/summary formulas (e.g., `=SUM(...)`, `=AVERAGE(...)`), header rows, and blank-vs-zero semantics. Preserve pre-existing formulas you didn't create. Guard non-data rows so header or separator rows stay empty.
+- **SUM on text-formatted numbers returns 0**: If source cells contain numbers stored as text, `SUM()` silently returns 0. Either coerce with `VALUE()` inside `SUMPRODUCT`, or read the values in Python and write numeric literals.
+- **INDEX returning a blank cell yields 0 in numeric context**: Wrap with `IF(INDEX(...)="","",INDEX(...))` to preserve true emptiness when the output should be blank.
+- **Validate lookup offsets against known values**: Off-by-one in MATCH/INDEX column offsets silently returns the adjacent wrong column. After writing a lookup formula, compute the expected result for 2-3 rows in Python and compare.
+- **Aggressive string normalization merges distinct keys**: Stripping whitespace or lowercasing lookup keys can merge entries that differ only by trailing spaces or casing. Inspect actual key values before deciding how to normalize.
 
 ### Verify formulas before saving
 
@@ -367,6 +415,8 @@ After writing formulas to cells, you cannot rely on openpyxl to evaluate them. I
 2. **Compare against the instruction's examples** if any are provided.
 3. **Check formula references**: verify that row/column anchoring (`$A$1` vs `A1`) is correct. A formula that works in row 2 may break in row 50 if relative references shift incorrectly.
 4. **Watch for cumulative formulas**: running totals, rolling averages, and phased calculations are especially error-prone. Manually trace 3 rows to confirm the accumulation logic.
+5. **Reload the saved workbook with `data_only=True` and inspect the exact target cells**. For each range you touched, read the first, a middle, and the last populated cell. Any `None` means you wrote to the wrong location or relied on a formula LibreOffice cannot compute — fix it before continuing.
+6. **Compare persisted values with the instruction/examples**. After reloading, verify that each sampled cell uses the requested type, placeholder token, and casing. Type mismatches (number vs string), wrong placeholders, or casing changes guarantee evaluation failures; correct them immediately.
 
 ---
 
