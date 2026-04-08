@@ -188,6 +188,8 @@ def parse_option():
     parser.add_argument('--setting', type=str, default='single',
         help='four setting: single, multi_react_exec, multi_row_exec, multi_row_react_exec')
     parser.add_argument('--dataset', type=str, default="all_data_912", help='dataset name')
+    parser.add_argument('--limit', type=int, default=None,
+        help='Limit number of tasks to evaluate')
     parser.add_argument('--log_dir', type=str, default=None,
         help='run log directory to write per-test-case eval logs into (e.g. logs/run_20260407_141500)')
 
@@ -210,6 +212,9 @@ def evaluation(opt):
         dataset = json.load(fp)
 
     output_dir = f"{dataset_path}/outputs/{opt.setting}_{opt.model}"
+
+    if opt.limit:
+        dataset = dataset[:opt.limit]
 
     eval_results = []
     skipped = 0

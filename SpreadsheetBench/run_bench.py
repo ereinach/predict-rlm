@@ -83,28 +83,16 @@ _current_log_file: contextvars.ContextVar[str | None] = contextvars.ContextVar(
 class _TaskFileHandler(logging.Handler):
     """Routes log records to the file set by each async task's ContextVar."""
 
-    def __init__(self):
-        super().__init__()
-        self._files: dict[str, object] = {}
-
     def emit(self, record):
         log_file = _current_log_file.get()
         if log_file is None:
             return
-        if log_file not in self._files:
-            self._files[log_file] = open(log_file, "a")
-        self._files[log_file].write(self.format(record) + "\n")
-        self._files[log_file].flush()
-
-    def close(self):
-        for f in self._files.values():
-            f.close()
-        self._files.clear()
-        super().close()
+        with open(log_file, "a") as f:
+            f.write(self.format(record) + "\n")
 
 
 def setup_run_logging(log_dir="logs"):
-    """Create a run folder and suppress noisy loggers. Returns the run dir path and handler."""
+    """Create a run folder and suppress noisy loggers. Returns the run dir path."""
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     run_dir = os.path.join(log_dir, f"run_{timestamp}")
     os.makedirs(run_dir, exist_ok=True)
@@ -118,7 +106,7 @@ def setup_run_logging(log_dir="logs"):
     handler.setFormatter(logging.Formatter("%(message)s"))
     rlm_logger.addHandler(handler)
 
-    return run_dir, handler
+    return run_dir
 
 
 def get_model_config(model: str):
@@ -142,7 +130,7 @@ def get_model_config(model: str):
 
 
 async def run_benchmark(opt):
-    run_dir, log_handler = setup_run_logging()
+    run_dir = setup_run_logging()
     print(f"Logs: {run_dir}/")
 
     dataset_path = os.path.abspath(f"data/{opt.dataset}")
@@ -240,8 +228,6 @@ async def run_benchmark(opt):
 
     await asyncio.gather(*(worker() for _ in range(opt.concurrency)))
     pbar.close()
-    log_handler.close()
-
     run_duration = time.time() - start_time
 
     # Count total outputs on disk
