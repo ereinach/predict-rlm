@@ -8,6 +8,8 @@ from tqdm import tqdm
 from collections import defaultdict
 from openpyxl.styles import PatternFill, Font
 
+from run_bench import discover_test_cases
+
 
 def datetime_to_float(dt):
     excel_start_date = datetime.datetime(1899, 12, 30)
@@ -212,27 +214,32 @@ def evaluation(opt):
     eval_results = []
     skipped = 0
     for data in tqdm(dataset):
+        task_id = str(data['id'])
+        spreadsheet_dir = f"{dataset_path}/spreadsheet/{task_id}"
+        cases = discover_test_cases(spreadsheet_dir, task_id)
+
         # Check if any output exists for this task
         has_output = any(
-            os.path.exists(f"{output_dir}/{idx}_{data['id']}_output.xlsx")
-            for idx in range(1, 4)
+            os.path.exists(f"{output_dir}/{idx}_{task_id}_output.xlsx")
+            for idx, _, _ in cases
         )
         if not has_output:
             skipped += 1
             continue
 
         test_case_results = []
-        for test_case_idx in range(3):
-            idx = test_case_idx + 1
-            gt_path = f"{dataset_path}/spreadsheet/{data['id']}/{idx}_{data['id']}_answer.xlsx"
-            proc_path = f"{output_dir}/{idx}_{data['id']}_output.xlsx"
-            try:
-                result, msg = compare_workbooks(gt_path, proc_path, data['instruction_type'], data['answer_position'])
-            except Exception as e:
-                result, msg = False, f"Exception: {e}"
+        for idx, _input_path, gt_path in cases:
+            proc_path = f"{output_dir}/{idx}_{task_id}_output.xlsx"
+            if gt_path is None:
+                result, msg = False, "Answer file not found"
+            else:
+                try:
+                    result, msg = compare_workbooks(gt_path, proc_path, data['instruction_type'], data['answer_position'])
+                except Exception as e:
+                    result, msg = False, f"Exception: {e}"
 
             if opt.log_dir:
-                task_dir = os.path.join(opt.log_dir, str(data['id']))
+                task_dir = os.path.join(opt.log_dir, task_id)
                 os.makedirs(task_dir, exist_ok=True)
                 eval_log = os.path.join(task_dir, f"eval_{idx}.log")
                 with open(eval_log, 'w') as lf:
@@ -264,7 +271,7 @@ def evaluation(opt):
         print(f"\nEvaluated: {total} tasks (skipped {skipped} without outputs)")
         print(f"Soft restriction (avg): {avg_soft:.4f}")
         print(f"Hard restriction (avg): {avg_hard:.4f}")
-        print(f"Tasks with all 3 passing: {sum(r['hard_restriction'] for r in eval_results)}/{total}")
+        print(f"Tasks with all cases passing: {sum(r['hard_restriction'] for r in eval_results)}/{total}")
     else:
         print(f"\nNo tasks with outputs found in {output_dir}")
 

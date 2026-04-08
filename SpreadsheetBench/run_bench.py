@@ -4,6 +4,7 @@ import contextvars
 import json
 import logging
 import os
+import re
 import shutil
 import time
 from datetime import datetime
@@ -17,6 +18,59 @@ from spreadsheet_rlm import SpreadsheetRLM
 
 LM = "openai/gpt-5.4"
 SUB_LM = "openai/gpt-5.1"
+
+
+def discover_test_cases(spreadsheet_dir, task_id):
+    """Discover input/answer file pairs for a task, handling naming variants.
+
+    Datasets use inconsistent naming across tasks and dataset versions:
+      - sample_data_200:            {idx}_{id}_input.xlsx / {idx}_{id}_answer.xlsx  (3 cases)
+      - spreadsheetbench_verified_400: {idx}_{id}_init.xlsx / {idx}_{id}_golden.xlsx (1 case)
+      - 5 tasks in verified_400 (13284, 32023, 32789, 56274, 58109):
+            initial.xlsx / golden.xlsx  (unnumbered, treated as case 1)
+      - 1 task (42930) has a golden file with a wrong ID in its filename (upstream bug)
+
+    Returns list of (idx, input_path, answer_path) tuples sorted by idx.
+    """
+    if not os.path.isdir(spreadsheet_dir):
+        return []
+
+    files = os.listdir(spreadsheet_dir)
+    cases = []
+
+    # Numbered naming: {idx}_{task_id}_{role}.xlsx
+    input_pattern = re.compile(rf'^(\d+)_{re.escape(task_id)}_(init|input)\.xlsx$')
+    for f in files:
+        m = input_pattern.match(f)
+        if m:
+            idx = int(m.group(1))
+            input_path = os.path.join(spreadsheet_dir, f)
+            # Try all answer naming variants
+            answer_path = None
+            for suffix in ('answer', 'golden'):
+                candidate = os.path.join(spreadsheet_dir, f"{idx}_{task_id}_{suffix}.xlsx")
+                if os.path.exists(candidate):
+                    answer_path = candidate
+                    break
+            # Fallback: answer file might have wrong ID (upstream bug, e.g. task 42930)
+            if answer_path is None:
+                for af in files:
+                    if af.startswith(f"{idx}_") and af.endswith(('.xlsx',)) and af != f:
+                        if '_golden.' in af or '_answer.' in af:
+                            answer_path = os.path.join(spreadsheet_dir, af)
+                            break
+            cases.append((idx, input_path, answer_path))
+
+    # Unnumbered naming: initial.xlsx / golden.xlsx
+    if not cases:
+        init = os.path.join(spreadsheet_dir, "initial.xlsx")
+        golden = os.path.join(spreadsheet_dir, "golden.xlsx")
+        if os.path.exists(init):
+            answer_path = golden if os.path.exists(golden) else None
+            cases.append((1, init, answer_path))
+
+    cases.sort(key=lambda x: x[0])
+    return cases
 
 
 RLM_LOGGER = "dspy.predict.rlm"
@@ -126,17 +180,11 @@ async def run_benchmark(opt):
         instruction = data["instruction"]
         spreadsheet_dir = f"{dataset_path}/{data['spreadsheet_path']}"
 
-        for idx in range(1, 4):
-            input_file = f"{spreadsheet_dir}/{idx}_{task_id}_init.xlsx"
-            if not os.path.exists(input_file):
-                input_file = f"{spreadsheet_dir}/{idx}_{task_id}_input.xlsx"
+        cases = discover_test_cases(spreadsheet_dir, task_id)
+        for idx, input_file, _answer_path in cases:
             output_file = f"{output_dir}/{idx}_{task_id}_output.xlsx"
 
             if os.path.exists(output_file) and not opt.overwrite:
-                skipped += 1
-                continue
-
-            if not os.path.exists(input_file):
                 skipped += 1
                 continue
 

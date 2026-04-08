@@ -5,7 +5,7 @@ WORKERS ?= 10
 # Map dataset name -> archive filename (912 archive has a different name)
 archive_for = $(if $(filter all_data_912_v0.1,$(1)),spreadsheetbench_912_v0.1.tar.gz,$(1).tar.gz)
 
-.PHONY: clean prepare extract recalculate help
+.PHONY: clean prepare extract recalculate run help
 
 help:
 	@echo "Usage:"
@@ -13,7 +13,9 @@ help:
 	@echo "  make prepare DATASET=sample_data_200    Extract + recalculate a dataset"
 	@echo "  make extract DATASET=sample_data_200    Extract a dataset archive only"
 	@echo "  make recalculate DATASET=sample_data_200  Recalculate answer formulas only"
-	@echo "  make recalculate DATASET=... WORKERS=8    Override parallelism (default: 6)"
+	@echo "  make recalculate DATASET=... WORKERS=8    Override parallelism (default: 10)"
+	@echo "  make run DATASET=sample_data_200          Run RLM bench on a dataset"
+	@echo "  make run DATASET=... LIMIT=5 TASK=24-23   With optional limit or single task"
 	@echo ""
 	@echo "Datasets: $(DATASETS)"
 
@@ -55,3 +57,18 @@ endif
 		echo "Error: data/$(DATASET)/spreadsheet not found. Run 'make extract DATASET=$(DATASET)' first."; exit 1; \
 	fi
 	uv run python evaluation/open_spreadsheet.py --dir_path "data/$(DATASET)/spreadsheet" --recursive --workers $(WORKERS)
+
+CONCURRENCY ?= 10
+
+## Run RLM bench on a dataset
+run:
+ifndef DATASET
+	$(error DATASET is required. Usage: make run DATASET=sample_data_200)
+endif
+	@if [ ! -d "data/$(DATASET)/spreadsheet" ]; then \
+		echo "Error: data/$(DATASET)/ not found. Run 'make prepare DATASET=$(DATASET)' first."; exit 1; \
+	fi
+	uv run python run_bench.py --dataset $(DATASET) --concurrency $(CONCURRENCY) \
+		$(if $(LIMIT),--limit $(LIMIT)) \
+		$(if $(TASK),--task $(TASK)) \
+		$(if $(OVERWRITE),--overwrite)
