@@ -11,7 +11,7 @@ File I/O:
 
 from .files import File, LocalDir, LocalFile, OutputDir, OutputFile
 from .predict_rlm import PredictRLM
-from .rlm_skills import Skill
+from .rlm_skills import Skill, file_sync
 
 __all__ = [
     "File",
@@ -21,4 +21,5 @@ __all__ = [
     "OutputFile",
     "PredictRLM",
     "Skill",
+    "file_sync",
 ]

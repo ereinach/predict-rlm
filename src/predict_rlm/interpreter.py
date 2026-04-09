@@ -16,11 +16,14 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import functools
+import inspect
 import json
 import logging
 import os
 import re
 import select
+import shutil
+import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -249,6 +252,9 @@ class JspiInterpreter(PythonInterpreter):
         # Per-interpreter thread pool for sync tool calls (avoids starving
         # the shared default executor when many interpreters run concurrently)
         self._executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        # Pending file-sync operations requested by tools during execution.
+        # Maps request ID → asyncio.Future resolved by the execute loop.
+        self._pending_file_ops: dict[int, asyncio.Future] = {}
 
     def _ensure_deno_process(self) -> None:
         """Override to capture raw fds for non-blocking I/O."""
@@ -326,6 +332,11 @@ class JspiInterpreter(PythonInterpreter):
         # Add user-specified read/write paths
         allowed_read.extend(str(p) for p in read_paths)
         allowed_read.extend(str(p) for p in write_paths)
+
+        # Allow reading temp dirs so @file_sync tools can mount files back
+        import tempfile as _tempfile
+        allowed_read.append(_tempfile.gettempdir())
+        allowed_read.append("/tmp")
 
         if allowed_read:
             args.append(f"--allow-read={','.join(allowed_read)}")
@@ -681,6 +692,14 @@ class JspiInterpreter(PythonInterpreter):
                 logger.info(f"Skipping malformed JSON: {output_line[:100]}")
                 continue
 
+            # Route file-sync responses to pending futures (from _execute_tool_async)
+            resp_id = result.get("id")
+            if resp_id is not None and resp_id in self._pending_file_ops:
+                future = self._pending_file_ops.pop(resp_id)
+                if not future.done():
+                    future.set_result(result)
+                continue
+
             # JSON-RPC request from sandbox (tool call)
             if "method" in result:
                 if result["method"] == "tool_call":
@@ -823,6 +842,49 @@ class JspiInterpreter(PythonInterpreter):
         line, self._read_buf = self._read_buf.split("\n", 1)
         return line.strip()
 
+    async def _sync_file_during_tool(self, virtual_path: str, host_path: str) -> None:
+        """Sync a file from sandbox MEMFS to host during a tool call.
+
+        Sends a sync_file request to the Deno runner's responseReader (which
+        handles it during tool execution) and awaits the response via a Future
+        resolved by the _execute_async loop.
+        """
+        self._request_id += 1
+        req_id = self._request_id
+        loop = asyncio.get_running_loop()
+        future = loop.create_future()
+        self._pending_file_ops[req_id] = future
+        msg = json.dumps({
+            "jsonrpc": "2.0", "method": "sync_file",
+            "params": {"virtual_path": virtual_path, "host_path": host_path},
+            "id": req_id,
+        })
+        await self._write_stdin_async(msg + "\n")
+        result = await future
+        if "error" in result:
+            raise CodeInterpreterError(
+                f"sync_file failed: {result['error'].get('message', result['error'])}"
+            )
+
+    async def _mount_file_during_tool(self, host_path: str, virtual_path: str) -> None:
+        """Mount a file from host into sandbox MEMFS during a tool call."""
+        self._request_id += 1
+        req_id = self._request_id
+        loop = asyncio.get_running_loop()
+        future = loop.create_future()
+        self._pending_file_ops[req_id] = future
+        msg = json.dumps({
+            "jsonrpc": "2.0", "method": "mount_file",
+            "params": {"host_path": host_path, "virtual_path": virtual_path},
+            "id": req_id,
+        })
+        await self._write_stdin_async(msg + "\n")
+        result = await future
+        if "error" in result:
+            raise CodeInterpreterError(
+                f"mount_file failed: {result['error'].get('message', result['error'])}"
+            )
+
     async def _execute_tool_async(self, tool_name: str, call_args: dict) -> dict:
         """Execute a tool asynchronously and return the response dict."""
         if self._debug:
@@ -837,13 +899,46 @@ class JspiInterpreter(PythonInterpreter):
                 raise CodeInterpreterError(f"Unknown tool: {tool_name}")
 
             tool_fn = self.tools[tool_name]
-            args = call_args.get("args", [])
-            kwargs = call_args.get("kwargs", {})
+            args = list(call_args.get("args", []))
+            kwargs = dict(call_args.get("kwargs", {}))
 
             # Pass pydantic_schemas through to predict tool if present
             pydantic_schemas = call_args.get("pydantic_schemas")
             if pydantic_schemas and tool_name == "predict":
                 kwargs["pydantic_schemas"] = pydantic_schemas
+
+            # Handle @file_sync decorated tools: sync sandbox files to host
+            # before calling, and mount modified files back after.
+            file_sync_args = getattr(tool_fn, "_file_sync_args", None)
+            temp_dir = None
+            path_mapping: dict[str, str] = {}  # sandbox_path -> host_path
+
+            if file_sync_args:
+                temp_dir = tempfile.mkdtemp(prefix="tool-file-sync-")
+                sig = inspect.signature(tool_fn)
+                param_names = list(sig.parameters.keys())
+
+                for param_name in file_sync_args:
+                    # Resolve the sandbox path from args or kwargs
+                    sandbox_path = kwargs.get(param_name)
+                    if sandbox_path is None and param_name in param_names:
+                        idx = param_names.index(param_name)
+                        if idx < len(args):
+                            sandbox_path = args[idx]
+                    if not sandbox_path or not isinstance(sandbox_path, str):
+                        continue
+
+                    host_path = os.path.join(temp_dir, os.path.basename(sandbox_path))
+                    await self._sync_file_during_tool(sandbox_path, host_path)
+                    path_mapping[sandbox_path] = host_path
+
+                    # Replace the sandbox path with the host path in args/kwargs
+                    if param_name in kwargs:
+                        kwargs[param_name] = host_path
+                    elif param_name in param_names:
+                        idx = param_names.index(param_name)
+                        if idx < len(args):
+                            args[idx] = host_path
 
             # Check if tool is async or sync
             if asyncio.iscoroutinefunction(tool_fn):
@@ -859,12 +954,23 @@ class JspiInterpreter(PythonInterpreter):
                     self._executor, functools.partial(tool_fn, *args, **kwargs)
                 )
 
+            # Mount modified files back into the sandbox
+            if path_mapping:
+                for sandbox_path, host_path in path_mapping.items():
+                    if os.path.isfile(host_path):
+                        await self._mount_file_during_tool(host_path, sandbox_path)
+                if temp_dir:
+                    shutil.rmtree(temp_dir, ignore_errors=True)
+
             is_json = isinstance(result, (list, dict))
             return {
                 "value": json.dumps(result) if is_json else str(result or ""),
                 "type": "json" if is_json else "string",
             }
         except Exception as e:
+            # Clean up temp dir on error
+            if file_sync_args and temp_dir:
+                shutil.rmtree(temp_dir, ignore_errors=True)
             return {"error": str(e)}
 
     def _write_stdin(self, data: str) -> None:

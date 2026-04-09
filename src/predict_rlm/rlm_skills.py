@@ -148,3 +148,28 @@ def merge_skills(
     merged_packages = list(seen_packages.keys())
 
     return merged_instructions, merged_packages, merged_modules, merged_tools
+
+
+def file_sync(*param_names: str):
+    """Mark tool parameters as sandbox file paths needing host sync.
+
+    When a tool decorated with ``@file_sync`` is called from the sandbox,
+    the framework automatically:
+
+    1. Syncs the sandbox file to a temporary host path before calling the tool.
+    2. Replaces the sandbox path argument with the host temp path.
+    3. Calls the tool (which operates on the host file).
+    4. Mounts the modified file back into the sandbox after the tool returns.
+
+    Example::
+
+        @file_sync("file_path")
+        def recalculate(file_path: str) -> str:
+            # file_path is a host path here — run LibreOffice on it
+            subprocess.run(["soffice", "--headless", "--convert-to", "xlsx", file_path])
+            return "ok"
+    """
+    def decorator(fn):
+        fn._file_sync_args = param_names
+        return fn
+    return decorator

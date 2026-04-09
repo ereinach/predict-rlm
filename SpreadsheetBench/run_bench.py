@@ -142,7 +142,7 @@ def get_model_config(model: str):
         return dict(
             model=model,
             num_retries=5,
-            reasoning_effort="none",
+            reasoning_effort="low",
         )
     elif model == "openai/mercury-2":
         return dict(

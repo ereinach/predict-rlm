@@ -1,8 +1,14 @@
 """Custom spreadsheet skill targeting LibreOffice compatibility."""
 
+import os
+import shutil
+import subprocess
+import tempfile
 from pathlib import Path
 
-from predict_rlm import Skill
+import openpyxl
+
+from predict_rlm import Skill, file_sync
 
 # Reuse the formula_eval module from the built-in spreadsheet skill
 _BUILTIN_MODULES_DIR = (
@@ -19,9 +25,107 @@ _BUILTIN_MODULES_DIR = (
 
 # Fallback: find it relative to the installed package
 if not _BUILTIN_MODULES_DIR.exists():
-    import predict_rlm.skills.spreadsheet.skill as _builtin_skill_mod
+    import importlib
+    _builtin_skill_mod = importlib.import_module("predict_rlm.skills.spreadsheet.skill")
 
     _BUILTIN_MODULES_DIR = Path(_builtin_skill_mod.__file__).parent / "modules"
+
+def _find_libreoffice():
+    """Locate the LibreOffice binary."""
+    candidates = [
+        "soffice",
+        "libreoffice",
+        "/Applications/LibreOffice.app/Contents/MacOS/soffice",
+    ]
+    for c in candidates:
+        path = shutil.which(c)
+        if path:
+            return path
+        if os.path.isfile(c):
+            return c
+    return None
+
+
+@file_sync("file_path")
+def recalculate(file_path: str) -> str:
+    """Recalculate all formulas in an xlsx file using LibreOffice.
+
+    Opens the file in LibreOffice headless mode to evaluate all formulas
+    and cache their computed values. The file is overwritten in place.
+    After this call, you can re-open the file with
+    `load_workbook(file_path, data_only=True)` to read the cached values.
+
+    Args:
+        file_path: Path to the .xlsx file to recalculate.
+
+    Returns:
+        "ok" on success, or an error message starting with "Error:".
+    """
+    file_path = os.path.abspath(file_path)
+    if not os.path.isfile(file_path):
+        return f"Error: file not found: {file_path}"
+
+    soffice = _find_libreoffice()
+    if not soffice:
+        return "Error: LibreOffice not found"
+
+    basename = os.path.basename(file_path)
+    name, _ = os.path.splitext(basename)
+
+    # Record original sheet names
+    try:
+        orig_wb = openpyxl.load_workbook(file_path, read_only=True)
+        orig_names = orig_wb.sheetnames
+        orig_wb.close()
+    except Exception:
+        orig_names = None
+
+    # Recalculate via LibreOffice
+    with tempfile.TemporaryDirectory() as tmpdir:
+        profile = os.path.join(tmpdir, "profile")
+        os.makedirs(profile)
+        outdir = os.path.join(tmpdir, "out")
+        os.makedirs(outdir)
+
+        result = subprocess.run(
+            [
+                soffice, "--headless", "--calc",
+                "--convert-to", "xlsx:Calc MS Excel 2007 XML",
+                "--outdir", outdir,
+                f"-env:UserInstallation=file://{profile}",
+                file_path,
+            ],
+            capture_output=True, text=True, timeout=120,
+        )
+        if result.returncode != 0:
+            return f"Error: LibreOffice failed: {result.stderr.strip()}"
+
+        converted = os.path.join(outdir, name + ".xlsx")
+        if not os.path.isfile(converted):
+            produced = [f for f in os.listdir(outdir) if f.endswith(".xlsx")]
+            if len(produced) == 1:
+                converted = os.path.join(outdir, produced[0])
+            else:
+                return "Error: LibreOffice produced no output"
+
+        # Overwrite original with recalculated version
+        shutil.copy2(converted, file_path)
+
+    # Restore sheet names if LibreOffice renamed any
+    if orig_names:
+        try:
+            wb = openpyxl.load_workbook(file_path)
+            if wb.sheetnames != orig_names and len(wb.sheetnames) == len(orig_names):
+                for ws, orig in zip(wb.worksheets, orig_names):
+                    if ws.title != orig:
+                        ws.title = orig
+                wb.save(file_path)
+            wb.close()
+        except Exception:
+            pass
+
+    return "ok"
+
 
 libreoffice_spreadsheet_skill = Skill(
     name="spreadsheet-libreoffice",
@@ -221,6 +325,7 @@ wb.save("output.xlsx")
 3. **Populate and style** — write data, insert formulas, apply formatting.
 4. **Save** the `.xlsx` file.
 5. **Verify formulas** — import `formula_eval` and call `evaluate()` to compute every formula in memory and check for errors. Fix any issues and re-verify until the report comes back clean.
+6. **Validate with recalculate()** — If you wrote formulas, call `recalculate(file_path)` to evaluate them, then re-open with `load_workbook(file_path, data_only=True)` and spot-check key cells. If you find `None` where a value is expected, your formula didn't evaluate — replace it with a Python-computed value. If you find `#NAME?`, you used an unsupported function — replace with Python logic.
 
 ---
 
@@ -408,4 +513,5 @@ Inside the workbook itself, be generous with documentation: annotate complex for
 """,
     packages=["openpyxl", "pandas", "formulas"],
     modules={"formula_eval": str(_BUILTIN_MODULES_DIR / "formula_eval.py")},
+    tools={"recalculate": recalculate},
 )
