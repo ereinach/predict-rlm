@@ -327,6 +327,15 @@ wb.save("output.xlsx")
 5. **Verify formulas** — import `formula_eval` and call `evaluate()` to compute every formula in memory and check for errors. Fix any issues and re-verify until the report comes back clean.
 6. **Validate with recalculate()** — If you wrote formulas, call `recalculate(file_path)` to evaluate them, then re-open with `load_workbook(file_path, data_only=True)` and spot-check key cells. If you find `None` where a value is expected, your formula didn't evaluate — replace it with a Python-computed value. If you find `#NAME?`, you used an unsupported function — replace with Python logic.
 
+**IMPORTANT: Never call `recalculate()` and `SUBMIT()` in the same turn.**
+The workflow must be:
+- **Turn N**: Save the file, call `recalculate()`, re-open with
+  `data_only=True`, and verify all modified cells. Fix any issues.
+- **Turn N+1**: Only call `SUBMIT()` — nothing else.
+Do not submit until all cells have been verified. Cells showing None
+or error strings (#NAME?, #VALUE!, #REF!) must be fixed first —
+typically by replacing the formula with a Python-computed value.
+
 ---
 
 ## Building a New Workbook

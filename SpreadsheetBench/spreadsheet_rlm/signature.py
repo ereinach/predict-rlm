@@ -25,20 +25,12 @@ class ManipulateSpreadsheet(dspy.Signature):
        to /sandbox/output/output_spreadsheet/ with the same filename.
 
     5. **Verify** the output file exists and spot-check that the changes
-       look correct. If you wrote formulas, call `recalculate(file_path)`
-       to cache formula values, then re-open with
-       `load_workbook(file_path, data_only=True)` and check that key cells
-       have the expected values (not None or error strings). Fix any issues
-       before submitting.
+       look correct. Fix any issues before submitting.
 
-    **IMPORTANT: Never call `recalculate()` and `SUBMIT()` in the same turn.**
-    The workflow must be:
-    - **Turn N**: Save the file, call `recalculate()`, re-open with
-      `data_only=True`, and verify all modified cells. Fix any issues.
-    - **Turn N+1**: Only call `SUBMIT()` — nothing else.
-    Do not submit until all cells have been verified. Cells showing None
-    or error strings (#NAME?, #VALUE!, #REF!) must be fixed first —
-    typically by replacing the formula with a Python-computed value.
+    **IMPORTANT: When you call `SUBMIT()`, it must be the only thing in
+    that turn — no other code, no file writes, no tool calls.**
+    Use one turn to verify everything is correct, then a separate turn
+    to submit.
     """
 
     input_spreadsheet: File = dspy.InputField(desc="The input .xlsx spreadsheet file to manipulate, mounted at /sandbox/input/input_spreadsheet/")
