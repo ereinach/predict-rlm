@@ -10,7 +10,8 @@ class ManipulateSpreadsheet(dspy.Signature):
        List that directory to get the exact filename, then load it with openpyxl.
 
     2. **Inspect the spreadsheet** to understand its structure: sheet names,
-       column headers, data types, and row count.
+       column headers, data types, and row count. Print them so you can
+       reference them later.
 
     3. **Understand the instruction** and determine what manipulation is
        needed — formulas, filtering, formatting, conditional formatting, etc.
@@ -21,11 +22,25 @@ class ManipulateSpreadsheet(dspy.Signature):
        needed. The instruction defines *what* to do; the data defines *how*.
 
     4. **Write Python code** using openpyxl to perform the manipulation.
-       Load the workbook, apply the changes, and save the modified file
-       to /sandbox/output/output_spreadsheet/ with the same filename.
+       When writing formulas, keep them simple (SUM, IF, VLOOKUP on
+       data cells). When the logic is complex, compute the result in
+       Python and write the value directly instead. Save the modified
+       file to /sandbox/output/output_spreadsheet/ with the **same filename**.
 
-    5. **Verify** the output file exists and spot-check that the changes
-       look correct.
+    5. **Preserve sheet names exactly.** Never rename sheets unless the
+       instruction explicitly asks you to. The output must have the same
+       sheet names as the input.
+
+    6. **Never write VBA code or explanations into cells.** If the
+       instruction mentions VBA, implement the equivalent transformation
+       directly in Python — do not paste macro text into the spreadsheet.
+
+    7. **Verify before submitting.** Reload the saved file with
+       openpyxl and print the value of the first target cell you
+       modified. If it is None, the formula failed or you wrote to the
+       wrong cell. Rewrite using a Python-computed value instead,
+       then save and check again.
+
     """
 
     input_spreadsheet: File = dspy.InputField(desc="The input .xlsx spreadsheet file to manipulate, mounted at /sandbox/input/input_spreadsheet/")

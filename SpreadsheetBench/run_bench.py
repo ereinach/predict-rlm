@@ -17,7 +17,7 @@ import dspy
 from predict_rlm import File
 from spreadsheet_rlm import SpreadsheetRLM
 
-LM = "openai/gpt-5.4"
+LM = "openai/mercury-2"
 SUB_LM = "openai/gpt-5.1"
 
 
@@ -144,13 +144,14 @@ def get_model_config(model: str):
         return dict(
             model=model,
             num_retries=5,
-            reasoning_effort="low",
+            reasoning_effort="medium",
         )
     elif model == "openai/mercury-2":
         return dict(
             model="openai/mercury-2",
             api_base="https://api.inceptionlabs.ai/v1",
             api_key=os.environ["INCEPTION_API_KEY"],
+            num_retries=5,
             extra_body={"reasoning_effort": "instant"},
         )
     else:

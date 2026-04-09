@@ -190,14 +190,11 @@ ws["B10"] = "=VLOOKUP(A10, Sheet2!A:C, 3, FALSE)"
 
 ### Robust lookups
 
-Lookup formulas frequently fail due to trailing spaces, type mismatches, or missing keys. Wrap lookup keys with `TRIM()` and the entire formula with `IFERROR()` unless the task explicitly expects `#N/A` in the output:
+Lookup formulas frequently fail due to trailing spaces or type mismatches in keys. Wrap lookup keys with `TRIM()` to handle whitespace:
 ```python
-# FRAGILE — fails on trailing spaces or missing keys
-ws["B10"] = "=VLOOKUP(A10, Sheet2!A:C, 3, FALSE)"
-
-# ROBUST — handles whitespace and missing matches
-ws["B10"] = '=IFERROR(VLOOKUP(TRIM(A10), Sheet2!A:C, 3, FALSE), "")'
+ws["B10"] = "=VLOOKUP(TRIM(A10), Sheet2!A:C, 3, FALSE)"
 ```
+Do **not** wrap lookups in `IFERROR` by default — if the existing column already contains `#N/A` errors, those are intentional data. Only add `IFERROR` when the instruction explicitly asks to suppress errors.
 
 ### Filtering/populating sheets (do in Python)
 
@@ -406,6 +403,7 @@ This sets the `fullCalcOnLoad` flag in the workbook metadata, guaranteeing that 
 - **INDEX returning a blank cell yields 0 in numeric context**: Wrap with `IF(INDEX(...)="","",INDEX(...))` to preserve true emptiness when the output should be blank.
 - **Validate lookup offsets against known values**: Off-by-one in MATCH/INDEX column offsets silently returns the adjacent wrong column. After writing a lookup formula, compute the expected result for 2-3 rows in Python and compare.
 - **Aggressive string normalization merges distinct keys**: Stripping whitespace or lowercasing lookup keys can merge entries that differ only by trailing spaces or casing. Inspect actual key values before deciding how to normalize.
+- **Reading cell values as lookup keys — use `data_only=True`**: When you need to read computed values from cells that contain formulas (e.g., to use as lookup keys or inputs to Python logic), open the workbook with `load_workbook(path, data_only=True)`. Without this flag, openpyxl returns the formula string (e.g., `'=SUM(A1:A5)'`) or an `ArrayFormula` object instead of the computed number, causing downstream lookups to silently fail.
 
 ### Verify formulas before saving
 
