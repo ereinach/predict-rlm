@@ -165,7 +165,7 @@ async def run_benchmark(opt):
     with open(f"{dataset_path}/dataset.json") as fp:
         dataset = json.load(fp)
 
-    output_dir = f"{dataset_path}/outputs/single_rlm"
+    output_dir = f"{dataset_path}/outputs/{opt.setting}_{opt.model}"
     os.makedirs(output_dir, exist_ok=True)
 
     config = get_model_config(LM)
@@ -312,7 +312,7 @@ Total cost: ${total_cost:.4f}
 Outputs at: {output_dir}
 
 To evaluate, run:
-  make eval DATASET={opt.dataset}"""
+  uv run python evaluate_rlm.py --setting {opt.setting} --model {opt.model} --dataset {opt.dataset}"""
 
     print(stats)
     with open(os.path.join(run_dir, "summary.log"), "w") as f:
@@ -326,6 +326,15 @@ To evaluate, run:
 def main():
     parser = argparse.ArgumentParser(description="Run SpreadsheetBench with RLM")
     parser.add_argument("--dataset", type=str, default="sample_data_200", help="Dataset name")
+    parser.add_argument(
+        "--setting", type=str, default="single",
+        help="Setting name for output path (default: single)",
+    )
+    parser.add_argument(
+        "--model", type=str, default="rlm",
+        help="Model name for output path (default: rlm). "
+             "Output goes to data/{dataset}/outputs/{setting}_{model}/",
+    )
     parser.add_argument(
         "--sub_lm",
         type=str,

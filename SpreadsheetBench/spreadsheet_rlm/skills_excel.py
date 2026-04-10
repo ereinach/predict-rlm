@@ -19,7 +19,9 @@ _BUILTIN_MODULES_DIR = (
 
 # Fallback: find it relative to the installed package
 if not _BUILTIN_MODULES_DIR.exists():
-    import predict_rlm.skills.spreadsheet.skill as _builtin_skill_mod
+    import importlib
+
+    _builtin_skill_mod = importlib.import_module("predict_rlm.skills.spreadsheet.skill")
 
     _BUILTIN_MODULES_DIR = Path(_builtin_skill_mod.__file__).parent / "modules"
 
@@ -34,6 +36,28 @@ Output files will be evaluated by opening them in **Excel** and reading the cach
 ## openpyxl Does Not Evaluate Formulas
 
 openpyxl writes formula strings into cells but does **not** compute or cache their values. The output file must be opened in Excel to evaluate formulas. This means you cannot verify formula results from within Python using openpyxl alone — use the `formula_eval` module instead.
+
+## Excel Future Function Prefix (_xlfn.)
+
+Excel functions added after 2010 are called *Future Functions*. In the xlsx XML, they *must* be stored with a _xlfn. prefix or Excel will not recognize them and they will evaluate to empty. openpyxl does not add this prefix — you must include it in the formula string.
+
+**Always prefix these functions with _xlfn.:**
+
+AGGREGATE, CONCAT, FORMULATEXT, IFNA, IFS, LET, LAMBDA, MAXIFS, MINIFS, NUMBERVALUE, SEQUENCE, SORTBY, SWITCH, TEXTJOIN, TEXTSPLIT, UNICHAR, UNICODE, UNIQUE, XLOOKUP, XMATCH
+
+**FILTER and SORT need a double prefix _xlfn._xlws.:**
+
+# CORRECT — Excel recognizes the function
+ws["A1"] = '=_xlfn.AGGREGATE(15,6,(ROW($A$2:$A$7)-ROW($A$2)+1)/($A$2:$A$7=D2),1)'
+ws["B1"] = '=_xlfn.TEXTJOIN(", ",TRUE,A1:A5)'
+ws["C1"] = '=_xlfn._xlws.FILTER(A2:A10,B2:B10="Yes")'
+ws["D1"] = '=_xlfn._xlws.SORT(A2:A10,1,1)'
+
+# WRONG — Excel will NOT evaluate these, they will appear empty
+ws["A1"] = '=AGGREGATE(15,6,(ROW($A$2:$A$7)-ROW($A$2)+1)/($A$2:$A$7=D2),1)'
+ws["B1"] = '=TEXTJOIN(", ",TRUE,A1:A5)'
+
+Classic functions (SUM, IF, VLOOKUP, INDEX, MATCH, COUNTIF, SUMIF, SUMPRODUCT, IFERROR, AVERAGE, etc.) do *not* need the prefix.
 
 ## When to Use Python vs Formulas
 

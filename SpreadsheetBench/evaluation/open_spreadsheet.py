@@ -170,6 +170,117 @@ def just_open_win32com(filename):
         xlApp.Quit()
 
 
+# ---- Excel/macOS backend (AppleScript) ----
+
+def just_open_excel_mac(filename):
+    """Open and save a spreadsheet using Excel on macOS via AppleScript."""
+    filename = os.path.abspath(filename)
+    if not os.path.isfile(filename):
+        print(f"File not found: {filename}")
+        return False
+
+    script = f'''
+    tell application "Microsoft Excel"
+        set updateLinks to false
+        open POSIX file "{filename}"
+        set wb to active workbook
+        calculate
+        save wb
+        close wb saving no
+    end tell
+    '''
+    try:
+        result = subprocess.run(
+            ["osascript", "-e", script],
+            capture_output=True, text=True, timeout=120,
+        )
+        if result.returncode != 0:
+            print(f"Excel error for {os.path.basename(filename)}: {result.stderr.strip()}")
+            return False
+        return True
+    except subprocess.TimeoutExpired:
+        print(f"Timeout processing: {os.path.basename(filename)}")
+        return False
+    except Exception as e:
+        print(f"Error processing {os.path.basename(filename)}: {e}")
+        return False
+
+
+def _open_excel_batch(files, pbar, failed):
+    """Process a batch of files in a single Excel session via AppleScript.
+
+    Opens Excel once, iterates over all files (open, calculate, save, close),
+    and returns results per file. Much faster than one osascript call per file.
+    """
+    if not files:
+        return
+
+    abs_files = [os.path.abspath(f) for f in files]
+    # Build a file list as an AppleScript list literal
+    file_list = ", ".join(f'POSIX file "{f}"' for f in abs_files)
+
+    script = f'''
+    set fileList to {{{file_list}}}
+    set resultList to {{}}
+    tell application "Microsoft Excel"
+        repeat with f in fileList
+            try
+                open f
+                set wb to active workbook
+                calculate
+                save wb
+                close wb saving no
+                set end of resultList to "ok"
+            on error errMsg
+                try
+                    close active workbook saving no
+                end try
+                set end of resultList to "FAIL:" & errMsg
+            end try
+        end repeat
+    end tell
+    set AppleScript's text item delimiters to linefeed
+    return resultList as text
+    '''
+
+    try:
+        timeout = max(120 * len(abs_files), 600)
+        result = subprocess.run(
+            ["osascript", "-e", script],
+            capture_output=True, text=True, timeout=timeout,
+        )
+        if result.returncode != 0:
+            # Whole batch failed — mark all as failed
+            for f in files:
+                failed.append(f)
+                tqdm.write(f"FAIL: {f}")
+                pbar.update(1)
+            return
+
+        lines = result.stdout.strip().split("\n")
+        for f, status in zip(files, lines):
+            if status.strip() != "ok":
+                failed.append(f)
+                tqdm.write(f"FAIL: {f} ({status.strip()})")
+            pbar.update(1)
+        # Handle case where AppleScript returned fewer lines than files
+        for f in files[len(lines):]:
+            failed.append(f)
+            tqdm.write(f"FAIL: {f} (no result)")
+            pbar.update(1)
+
+    except subprocess.TimeoutExpired:
+        for f in files:
+            failed.append(f)
+            tqdm.write(f"FAIL: {f} (batch timeout)")
+            pbar.update(1)
+    except Exception as e:
+        for f in files:
+            failed.append(f)
+            tqdm.write(f"FAIL: {f} ({e})")
+            pbar.update(1)
+
+
 # ---- Shared logic ----
 
 def open_all_spreadsheet_in_dir(dir_path, backend, soffice_path=None, recursive=False,
@@ -209,6 +320,21 @@ def open_all_spreadsheet_in_dir(dir_path, backend, soffice_path=None, recursive=
                     failed.append(filename)
                     tqdm.write(f"FAIL: {filename}")
                 pbar.update(1)
+    elif backend == "excel":
+        # Excel is single-instance on macOS — batch files into one session.
+        # workers controls batch size (default 1 = one file per osascript call,
+        # higher values = fewer subprocess calls, faster overall).
+        batch_size = max(workers, 1)
+        for i in range(0, len(files), batch_size):
+            batch = files[i : i + batch_size]
+            if batch_size == 1:
+                ok = just_open_excel_mac(batch[0])
+                if not ok:
+                    failed.append(batch[0])
+                    tqdm.write(f"FAIL: {batch[0]}")
+                pbar.update(1)
+            else:
+                _open_excel_batch(batch, pbar, failed)
     else:
         for full_path in files:
             if backend == "libreoffice":
@@ -229,6 +355,13 @@ def open_all_spreadsheet_in_dir(dir_path, backend, soffice_path=None, recursive=
             print(f"  {f}")
 
 
+def find_excel_mac():
+    """Check if Microsoft Excel is installed on macOS."""
+    if platform.system() != "Darwin":
+        return False
+    return os.path.isdir("/Applications/Microsoft Excel.app")
+
+
 def detect_backend():
     """Auto-detect the best available backend."""
     if platform.system() == "Windows":
@@ -237,6 +370,8 @@ def detect_backend():
             return "win32com"
         except ImportError:
             pass
+    if find_excel_mac():
+        return "excel"
     soffice = find_libreoffice()
     if soffice:
         return "libreoffice"
@@ -251,7 +386,7 @@ if __name__ == '__main__':
     )
     parser.add_argument('--dir_path', type=str, required=True,
                         help='Directory containing spreadsheet files')
-    parser.add_argument('--backend', type=str, choices=['libreoffice', 'win32com'],
+    parser.add_argument('--backend', type=str, choices=['libreoffice', 'win32com', 'excel'],
                         default=None,
                         help='Recalculation backend (auto-detected if omitted)')
     parser.add_argument('--soffice', type=str, default=None,
@@ -284,6 +419,9 @@ if __name__ == '__main__':
             )
             sys.exit(1)
         print(f"Using LibreOffice: {soffice_path}")
+
+    if backend == "excel":
+        print("Using Microsoft Excel (macOS AppleScript)")
 
     open_all_spreadsheet_in_dir(opt.dir_path, backend, soffice_path,
                                 recursive=opt.recursive, workers=opt.workers)
