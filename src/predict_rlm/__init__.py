@@ -9,7 +9,7 @@ File I/O:
            (sync from sandbox). Use ``list[File]`` for multiple files.
 """
 
-from .files import File, LocalDir, LocalFile, OutputDir, OutputFile
+from .files import File, LocalDir, LocalFile, OutputDir, OutputFile, SyncedFile
 from .predict_rlm import PredictRLM
 from .rlm_skills import Skill
 
@@ -21,4 +21,5 @@ __all__ = [
     "OutputFile",
     "PredictRLM",
     "Skill",
+    "SyncedFile",
 ]
