@@ -1,8 +1,15 @@
 """Custom spreadsheet skill targeting LibreOffice compatibility."""
 
+import os
+import shutil
+import subprocess
+import tempfile
 from pathlib import Path
+from typing import Annotated
 
-from predict_rlm import Skill
+import openpyxl
+
+from predict_rlm import Skill, SyncedFile
 
 # Reuse the formula_eval module from the built-in spreadsheet skill
 _BUILTIN_MODULES_DIR = (
@@ -19,9 +26,114 @@ _BUILTIN_MODULES_DIR = (
 
 # Fallback: find it relative to the installed package
 if not _BUILTIN_MODULES_DIR.exists():
-    import predict_rlm.skills.spreadsheet.skill as _builtin_skill_mod
+    import importlib
+
+    _builtin_skill_mod = importlib.import_module("predict_rlm.skills.spreadsheet.skill")
 
     _BUILTIN_MODULES_DIR = Path(_builtin_skill_mod.__file__).parent / "modules"
+
+
+def _find_libreoffice():
+    """Locate the LibreOffice binary."""
+    candidates = [
+        "soffice",
+        "libreoffice",
+        "/Applications/LibreOffice.app/Contents/MacOS/soffice",
+    ]
+    for c in candidates:
+        path = shutil.which(c)
+        if path:
+            return path
+        if os.path.isfile(c):
+            return c
+    return None
+
+
+def recalculate(file_path: Annotated[Path, SyncedFile()]) -> str:
+    """Recalculate all formulas in an xlsx file using LibreOffice.
+
+    Opens the file in LibreOffice headless mode to evaluate all formulas
+    and cache their computed values. The file is overwritten in place.
+    After this call, you can re-open the file with
+    `load_workbook(file_path, data_only=True)` to read the cached values.
+
+    Args:
+        file_path: Path to the .xlsx file to recalculate.
+
+    Returns:
+        "ok" on success, or an error message starting with "Error:".
+    """
+    file_path = os.path.abspath(file_path)
+    if not os.path.isfile(file_path):
+        return f"Error: file not found: {file_path}"
+
+    soffice = _find_libreoffice()
+    if not soffice:
+        return "Error: LibreOffice not found"
+
+    basename = os.path.basename(file_path)
+    name, _ = os.path.splitext(basename)
+
+    # Record original sheet names
+    try:
+        orig_wb = openpyxl.load_workbook(file_path, read_only=True)
+        orig_names = orig_wb.sheetnames
+        orig_wb.close()
+    except Exception:
+        orig_names = None
+
+    # Recalculate via LibreOffice
+    with tempfile.TemporaryDirectory() as tmpdir:
+        profile = os.path.join(tmpdir, "profile")
+        os.makedirs(profile)
+        outdir = os.path.join(tmpdir, "out")
+        os.makedirs(outdir)
+
+        result = subprocess.run(
+            [
+                soffice,
+                "--headless",
+                "--calc",
+                "--convert-to",
+                "xlsx:Calc MS Excel 2007 XML",
+                "--outdir",
+                outdir,
+                f"-env:UserInstallation=file://{profile}",
+                file_path,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        if result.returncode != 0:
+            return f"Error: LibreOffice failed: {result.stderr.strip()}"
+
+        converted = os.path.join(outdir, name + ".xlsx")
+        if not os.path.isfile(converted):
+            produced = [f for f in os.listdir(outdir) if f.endswith(".xlsx")]
+            if len(produced) == 1:
+                converted = os.path.join(outdir, produced[0])
+            else:
+                return "Error: LibreOffice produced no output"
+
+        # Overwrite original with recalculated version
+        shutil.copy2(converted, file_path)
+
+    # Restore sheet names if LibreOffice renamed any
+    if orig_names:
+        try:
+            wb = openpyxl.load_workbook(file_path)
+            if wb.sheetnames != orig_names and len(wb.sheetnames) == len(orig_names):
+                for ws, orig in zip(wb.worksheets, orig_names):
+                    if ws.title != orig:
+                        ws.title = orig
+                wb.save(file_path)
+            wb.close()
+        except Exception:
+            pass
+
+    return "ok"
+
 
 libreoffice_spreadsheet_skill = Skill(
     name="spreadsheet-libreoffice",
@@ -67,6 +179,20 @@ These return one value per cell and work correctly:
 - **Date**: `DATE`, `YEAR`, `MONTH`, `DAY`, `TODAY`, `NOW`, `DATEDIF`, `EDATE`, `EOMONTH`, `WEEKDAY`, `NETWORKDAYS`
 - **Other**: `ROW`, `COLUMN`, `ROWS`, `COLUMNS`, `LARGE`, `SMALL`, `RANK`, `PERCENTILE`
 
+## CSE Array Formulas — BANNED
+
+Formulas that pass `IF()` over a range into an aggregate function require Ctrl+Shift+Enter (CSE) array entry in Excel. openpyxl **cannot** write the CSE flag, so LibreOffice evaluates them as scalar — only the first cell is checked, and the rest return None.
+
+**Never write these patterns as formulas:**
+- `SMALL(IF(...), n)` — nth value matching a condition
+- `MAX(IF(...))` / `MIN(IF(...))` — conditional max/min
+- `INDEX(SMALL(IF(...)))` — lookup by nth match
+- `LOOKUP(2, 1/(condition), range)` — last-match trick
+- `AGGREGATE(...)` with array arguments
+- Any formula where `IF()` evaluates over a range inside another function
+
+**Always compute these in Python and write the value directly.** There is no workaround — these will silently return None or wrong results if written as formulas.
+
 ## When to Use Python vs Formulas
 
 | Task | Approach |
@@ -101,7 +227,7 @@ Every generated workbook should default to a clean, widely available typeface �
 
 ### Formula Integrity
 
-Deliver workbooks with **zero** calculation errors. The five error tokens to watch for are `#REF!`, `#DIV/0!`, `#VALUE!`, `#N/A`, and `#NAME?`. Every file must be scanned and cleared of these before delivery. A `#NAME?` error almost always means you used an Excel-only function — replace it with Python logic.
+Fix **unintentional** calculation errors (`#REF!`, `#DIV/0!`, `#NAME?`). A `#NAME?` error almost always means you used an Excel-only function — replace it with Python logic. When the instruction asks for a **formula**, write the formula — do not compute the result in Python and hardcode it. The formula may naturally produce `#VALUE!` or `#N/A` for some inputs, and that is correct behavior. Bypassing the formula with Python-computed values hides errors the formula would legitimately produce.
 
 ### Respecting Existing Files
 
@@ -176,8 +302,6 @@ Use LibreOffice-compatible Excel formulas for **per-cell calculations** that ref
 
 Use Python to **write data directly** when the task involves filtering, sorting, deduplicating, or populating one sheet from another. Write the values row by row with openpyxl — don't try to use dynamic array formulas.
 
-**Prefer Python-computed literal values over complex formulas for small, static datasets** — unless the instruction explicitly asks for formulas. Multi-step formula chains (AGGREGATE, nested INDEX/MATCH, SUMPRODUCT with text coercion) frequently break in LibreOffice due to subtle type-handling differences. When the dataset fits in memory, computing the result in Python and writing the value directly is both safer and easier to verify.
-
 ### Per-cell formulas (good)
 
 ```python
@@ -230,8 +354,17 @@ wb.save("output.xlsx")
 2. **Open or create** the workbook.
 3. **Populate and style** — write data, insert formulas, apply formatting.
 4. **Save** the `.xlsx` file.
-5. **Force recalculation** — always call `ensure_recalc_on_open("output.xlsx")` after saving any workbook that contains formulas. Without this flag, LibreOffice may display stale cached values instead of evaluating your new formulas.
-6. **Verify formulas** — import `formula_eval` and call `evaluate()` to compute every formula in memory and check for errors. Fix any issues and re-verify until the report comes back clean.
+5. **Verify formulas** — import `formula_eval` and call `evaluate()` to compute every formula in memory and check for errors. Fix any issues and re-verify until the report comes back clean.
+6. **Validate with recalculate()** — If you wrote formulas, call `recalculate(file_path)` to evaluate them, then re-open with `load_workbook(file_path, data_only=True)` and spot-check key cells. If you find `None` where a value is expected, your formula didn't evaluate — replace it with a Python-computed value. If you find `#NAME?`, you used an unsupported function — replace with Python logic.
+
+**IMPORTANT: Never call `recalculate()` and `SUBMIT()` in the same turn.**
+The workflow must be:
+- **Turn N**: Save the file, call `recalculate()`, re-open with
+  `data_only=True`, and verify all modified cells. Fix any issues.
+- **Turn N+1**: Only call `SUBMIT()` — nothing else.
+Do not submit until all cells have been verified. Cells showing None
+or error strings (#NAME?, #VALUE!, #REF!) must be fixed first —
+typically by replacing the formula with a Python-computed value.
 
 ---
 
@@ -389,7 +522,6 @@ This sets the `fullCalcOnLoad` flag in the workbook metadata, guaranteeing that 
 - **Broken references**: after inserting or deleting rows/columns, confirm existing formulas still point where they should.
 - **Multi-sheet links**: the correct syntax is `SheetName!A1`; forgetting the sheet name prefix silently targets the active sheet.
 - **Array formulas with literal braces**: Never write `{=FORMULA}` with curly braces — openpyxl stores the braces as literal text, not as an array formula marker. The cell will display the formula text instead of computing a result. Either write `=FORMULA` without braces (works for most cases in LibreOffice), or compute the result in Python and write the value directly.
-- **Array formulas spanning multiple cells**: If a formula should fill a range (e.g., B3:B14), you must write the formula to every cell in that range individually. Writing it only to the anchor cell leaves the rest empty.
 - **Datetime vs time-only**: To store time-only values (no date component), write `=MOD(cell,1)` to extract the time fraction, or compute the time in Python and write a float (e.g., 0.75 for 18:00). Apply a time number format like `h:mm AM/PM`. Do not copy a full datetime cell when only the time is expected.
 - **Merged cells when restructuring**: openpyxl only stores the value in the top-left cell of a merged range; all others read as `None`. Before copying or restructuring rows, check `ws.merged_cells.ranges` and unmerge first. After restructuring, re-merge if the output requires it. Do not duplicate the top-left value across all cells of a former merge.
 - **Sheet name accuracy**: When the instruction names a target sheet, create it with the exact name given (including capitalization and spaces). After saving, verify the output workbook contains the expected sheet. If the instruction's sheet name doesn't exist in the input file, create a new sheet — do not write to an existing sheet with a different name.
@@ -403,7 +535,6 @@ This sets the `fullCalcOnLoad` flag in the workbook metadata, guaranteeing that 
 - **INDEX returning a blank cell yields 0 in numeric context**: Wrap with `IF(INDEX(...)="","",INDEX(...))` to preserve true emptiness when the output should be blank.
 - **Validate lookup offsets against known values**: Off-by-one in MATCH/INDEX column offsets silently returns the adjacent wrong column. After writing a lookup formula, compute the expected result for 2-3 rows in Python and compare.
 - **Aggressive string normalization merges distinct keys**: Stripping whitespace or lowercasing lookup keys can merge entries that differ only by trailing spaces or casing. Inspect actual key values before deciding how to normalize.
-- **Reading cell values as lookup keys — use `data_only=True`**: When you need to read computed values from cells that contain formulas (e.g., to use as lookup keys or inputs to Python logic), open the workbook with `load_workbook(path, data_only=True)`. Without this flag, openpyxl returns the formula string (e.g., `'=SUM(A1:A5)'`) or an `ArrayFormula` object instead of the computed number, causing downstream lookups to silently fail.
 
 ### Verify formulas before saving
 
@@ -413,8 +544,6 @@ After writing formulas to cells, you cannot rely on openpyxl to evaluate them. I
 2. **Compare against the instruction's examples** if any are provided.
 3. **Check formula references**: verify that row/column anchoring (`$A$1` vs `A1`) is correct. A formula that works in row 2 may break in row 50 if relative references shift incorrectly.
 4. **Watch for cumulative formulas**: running totals, rolling averages, and phased calculations are especially error-prone. Manually trace 3 rows to confirm the accumulation logic.
-5. **Reload the saved workbook with `data_only=True` and inspect the exact target cells**. For each range you touched, read the first, a middle, and the last populated cell. Any `None` means you wrote to the wrong location or relied on a formula LibreOffice cannot compute — fix it before continuing.
-6. **Compare persisted values with the instruction/examples**. After reloading, verify that each sampled cell uses the requested type, placeholder token, and casing. Type mismatches (number vs string), wrong placeholders, or casing changes guarantee evaluation failures; correct them immediately.
 
 ---
 
@@ -442,4 +571,5 @@ Inside the workbook itself, be generous with documentation: annotate complex for
 """,
     packages=["openpyxl", "pandas", "formulas"],
     modules={"formula_eval": str(_BUILTIN_MODULES_DIR / "formula_eval.py")},
+    tools={"recalculate": recalculate},
 )

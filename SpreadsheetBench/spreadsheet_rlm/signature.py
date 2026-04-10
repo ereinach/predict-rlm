@@ -41,6 +41,13 @@ class ManipulateSpreadsheet(dspy.Signature):
        wrong cell. Rewrite using a Python-computed value instead,
        then save and check again.
 
+    5. **Verify** the output file exists and spot-check that the changes
+       look correct. Fix any issues before submitting.
+
+    **IMPORTANT: When you call `SUBMIT()`, it must be the only thing in
+    that turn — no other code, no file writes, no tool calls.**
+    Use one turn to verify everything is correct, then a separate turn
+    to submit.
     """
 
     input_spreadsheet: File = dspy.InputField(desc="The input .xlsx spreadsheet file to manipulate, mounted at /sandbox/input/input_spreadsheet/")
